@@ -30,12 +30,3 @@ stub_int!(
 /// Windows SEH 的 personality routine；panic=abort 时不会被调用，返回 1（ContinueSearch）。
 #[no_mangle]
 pub extern "C" fn _GCC_specific_handler() -> i32 { 1 }
-
-/// 新版 mingw-w64 的 crt2.o 在启动时会引用这个异常处理入口。panic=abort 下不展开栈，
-/// 返回 0（ContinueSearch）交给系统默认处理。
-#[no_mangle]
-pub extern "C" fn _gnu_exception_handler(_e: *mut u8) -> i32 { 0 }
-
-/// crt2.o 用来保存旧异常处理器指针的全局量。
-#[no_mangle]
-pub static mut __mingw_oldexcpt_handler: *mut u8 = core::ptr::null_mut();
