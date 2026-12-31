@@ -20,8 +20,8 @@
 | 1 | `vscweb/out/vs/workbench/workbench.web.main.internal.js` | 在 `RemoteTerminalBackendContribution` 构造函数中插入一个 `else` 分支（1 处，3 行） | 在没有 `remoteAuthority` 的纯本地场景下也注册 pty 后端 |
 | 2 | `vscweb/out/vs/workbench/workbench.web.main.internal.js` | 在 bundle **末尾**内联 `vscweb/rustcode/rustcode-pty-bridge.js`（约 480 行） | 提供 `RustcodeTerminalBackend` / `RustcodePty`，通过 `/ws/pty` 与 Rust 通信 |
 | 3 | `vscweb/rustcode/rustcode-pty-bridge.js` | 新增文件（补丁源码，不直接被浏览器加载） | 上一条的源码，便于审阅与版本管理 |
-| 4 | `vscweb/index.html` | 在 workbench 启动脚本后追加一行 `<script src="./rustcode/rustcode-vcs.js">` | 挂载「仓库与版本」面板 |
-| 5 | `vscweb/rustcode/rustcode-vcs.js` | 新增文件（约 470 行，独立脚本，不碰 bundle） | 克隆（git/svn）、提交、打标签、推送、初始化仓库 |
+| 4 | `vscweb/index.html` | 在 workbench 启动脚本后追加一行 `<script src="./rustcode/rustcode-vcs.js">` | 挂载源代码管理视图 |
+| 5 | `vscweb/rustcode/rustcode-vcs.js` | 新增文件（约 970 行，独立脚本，不碰 bundle） | 接管原生 SCM 视图：克隆（git/svn）、提交、打标签、推送/更新、切换仓库、欢迎页克隆入口 |
 
 `index.html` 只追加了第 4 行的一条 `<script>`，其余未动。其中的 `{{WORKBENCH_WEB_CONFIGURATION}}` / `{{WORKBENCH_AUTH_SESSION}}` 占位符由 Rust 在返回 HTML 时替换（见 `src-rs/src/http.rs::render_index`）。
 
@@ -85,42 +85,50 @@ rm -rf vscweb && git clone --depth 1 https://github.com/oranedev-boop/code-web-s
 
 补丁内容以 `/* RUSTCODE-PATCH-BEGIN` 与 `/* RUSTCODE-PATCH-END */` 包裹，可用 `grep -n "RUSTCODE-PATCH" vscweb/out/vs/workbench/workbench.web.main.internal.js` 快速定位。
 
-## 5. 仓库与版本面板（rustcode-vcs.js）
+## 5. 源代码管理视图（rustcode-vcs.js）
 
-**目标**：让服务起来的那个页面自己能克隆代码、能当 Git 用、能真的生成版本，而不是只停留在文档里。
+**目标**：把克隆、提交、打标签、推送这些操作放进 VS Code 原生的「源代码管理」视图——活动栏第三个分支图标那一栏，跟原版长在一起，而不是另立浮动面板。
 
-**为什么不改 bundle**：VS Code 的 bundle 是 28.7 MB 单文件，往里塞业务面板既难维护也难回滚；
-面板做成独立脚本，由 `index.html` 追加一行 `<script>` 挂载，DOM 全部追加在 `body` 末尾。
+**为什么不改 bundle**：`workbench.web.main.internal.js` 是 28.7 MB 单文件，往里塞业务界面难维护也难回滚。界面做成独立脚本，由 `vscweb/index.html` 末尾一行 `<script src="./rustcode/rustcode-vcs.js">` 挂载，bundle 不受影响。
 
-**为什么不需要新后端接口**：面板复用页面已有的 `/ws/pty`（与终端同一条链路）。
-它自己开一条 WebSocket，建一个 id 为 `rustcode-vcs` 的隐藏 shell 会话，命令在里面真实执行。
-所以后端（Rust/Go）一行都没改，`install.sh`、分发包结构也不受影响。
+**挂载方式**：Web 版没有 git 扩展宿主（`vscode.git-base` 激活会失败），但原生 SCM 视图容器是存在的。脚本取 `#workbench.view.scm`，把它内部的 `.monaco-pane-view` 与空态的 `.empty-pane-message-area` 置为 `display:none`，再把 `#rcs-root` 追加进 viewlet，占住原生视图的内容区。VS Code 重绘会换掉节点，所以用 `MutationObserver(document.body, {subtree:true})` 加 400ms 轮询兜底重挂。
 
-**执行协议**：每条命令都包成
+**外观**：只用 `--vscode-*` 变量和原生 codicon，不写死颜色和字号。
+- 仓库行：`codicon-source-control` + 分支名 + 短提交 + 「切换仓库」(`codicon-repo`) / 「刷新」(`codicon-sync`) 两个图标按钮，第二行是工作目录与远端地址。
+- 提交输入框（`Ctrl+Enter` 提交），下面「提交」（`--vscode-button-background` 主按钮）+ 「克隆仓库」（次级）。
+- 「更改 N」分组：N 用原生 `.badge` 同步到活动栏图标；标题行右侧是「全部暂存」(`codicon-check-all`)；列表按 `--vscode-gitDecoration-modifiedResourceForeground` 一类变量上色，`M`/`A`/`D`/`U` 各一色，点击复制文件路径。
+- 「版本」分组：标签名输入 + 打标签；推送 / 更新、初始化、重载页面；下面是最近的版本。
+- 「输出」分组：真实命令的 stdout/stderr，失败时整段标红。
+- 三个分组标题都可折叠（`codicon-chevron-down` / `chevron-right`）。
+
+**欢迎页入口**：在 `.gettingStartedContainer .start-container ul` 末尾追加两条和原版同款的原生链接按钮——`Clone Git Repository...` / `Clone SVN Repository...`，`codicon-cloud-download` / `codicon-server` 图标，高度与现有 `New File...` 一致。点击先点活动栏的 SCM 图标切过去，再展开克隆区、预选类型、聚焦 URL。
+
+**真实执行，不是模拟**：复用页面已有的 `/ws/pty`（和终端同一条链路），开一个 id 为 `rustcode-vcs` 的隐藏会话，命令在里面真的跑。后端（Rust/Go）一行未改，分发包结构与 `instscript/install.sh` 都不受影响。默认调用**本机**的 `git` / `svn`，用本机已有的配置与凭据，脚本自身不保存任何 token。
+
+**执行协议**：每条命令包成
 
 ```sh
 printf "\001B<seq>\001"; ( <cmd> ) 2>&1; printf "\001E<seq>%s\001" "$?"; echo
 ```
 
-`\001`（SOH）不会出现在正常命令输出里，因此前后界桩都能精确匹配，退出码由 `$?` 带回。
-会话建立后先跑 `stty -echo` 关掉回显，避免把输入的命令行混进输出；读取后再剥掉 ANSI 转义与控制字符。
+`\001`（SOH）不会出现在正常输出里，前后界桩都能精确匹配，退出码由 `$?` 带回。会话建立后先 `stty -echo` 关回显，读取后再剥掉 ANSI 与控制字符。
 
-**面板能力**
+**动作与真实命令**
 
-| 动作 | 实际命令 | 说明 |
+| 动作 | Git 仓库 | SVN 工作副本 |
 | --- | --- | --- |
-| 克隆（Git） | `git clone -- <url> <dir>` | 地址与目录都走单引号转义，不做字符串拼接 |
-| 克隆（SVN） | `svn checkout <url> <dir>` | 先 `command -v svn` 预检，缺客户端直接提示安装方式 |
-| 读取状态 | `git rev-parse` / `git status --porcelain` / `git tag` / `git remote`（`.svn` 走 `svn info`） | 显示分支、HEAD、改动数、版本数、远端 |
-| 提交 | `git add -A && git commit -m <msg>` | 未配置身份时用 `-c user.name/user.email` 兜底 |
-| 打标签 | `git tag -a <name> -m <name>` | 生成带注释的版本，列出最近 5 个版本 |
-| 推送 | `git push --tags` | 需要凭据时会在 120 秒后超时并报错 |
-| 初始化 | `git init -q` | 空目录也能直接当仓库用 |
+| 克隆 | `git clone -- <url> <dir>` | `svn checkout <url> <dir>`（先 `command -v svn` 预检） |
+| 读取状态 | `git rev-parse` / `status --porcelain=v1 -uall` / `tag --list` / `remote get-url` | `svn info`（`--show-item`）/ `svn status` |
+| 提交 | `git add -A` 后 `git commit -m`，未配身份时 `-c user.name/user.email` 兜底 | `svn add --force .` 后 `svn commit -m` |
+| 打标签 | `git tag -a <name> -m <name>` | `svn copy <remote> <remote>/tags/<name>` |
+| 推送 | `git push --tags` | 变「更新」，执行 `svn update` |
+| 初始化 | `git init -q` | 不适用（SVN 用检出） |
 
-**边界**：面板只改工作目录里的仓库与版本，不处理凭据保存；推送要凭据时由用户自己决定是否输入。
-工作目录取会话的 `pwd`（即 `terminal.cwd`），面板顶部会显示这个路径。
+**工作目录**：首次连上时取终端 `pwd`（即 `terminal.cwd`）作为基准目录，之后不再被覆盖；克隆完成后把当前仓库目录指向新检出的子目录，并在下一级自动发现含 `.git` / `.svn` 的目录，供「切换仓库」选择。
 
-**回滚**：删掉 `vscweb/rustcode/rustcode-vcs.js`，并移除 `index.html` 里那行 `<script>` 即可，bundle 未受影响。
+**边界**：只管工作目录内仓库的内容与版本，不替用户保存凭据；推送要凭据时由用户自行决定是否在终端里输入。缺 `svn` 客户端时直接提示 Termux / Debian 系各自的安装命令。
+
+**回滚**：删掉 `vscweb/rustcode/rustcode-vcs.js`，并移除 `index.html` 里那行 `<script>`；bundle 未受影响，页面回到原生空态。
 
 
 ## 附：非 bundle 的资产替换
