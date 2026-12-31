@@ -20,10 +20,11 @@
 | 1 | `vscweb/out/vs/workbench/workbench.web.main.internal.js` | 在 `RemoteTerminalBackendContribution` 构造函数中插入一个 `else` 分支（1 处，3 行） | 在没有 `remoteAuthority` 的纯本地场景下也注册 pty 后端 |
 | 2 | `vscweb/out/vs/workbench/workbench.web.main.internal.js` | 在 bundle **末尾**内联 `vscweb/rustcode/rustcode-pty-bridge.js`（约 480 行） | 提供 `RustcodeTerminalBackend` / `RustcodePty`，通过 `/ws/pty` 与 Rust 通信 |
 | 3 | `vscweb/rustcode/rustcode-pty-bridge.js` | 新增文件（补丁源码，不直接被浏览器加载） | 上一条的源码，便于审阅与版本管理 |
-| 4 | `vscweb/index.html` | 在 workbench 启动脚本后追加一行 `<script src="./rustcode/rustcode-vcs.js">` | 挂载源代码管理视图 |
+| 4 | `vscweb/index.html` | 在 workbench 启动脚本后追加两行 `<script>`（`rustcode-vcs.js`、`rustcode-egg.js`） | 挂载源代码管理视图与欢迎页彩蛋 |
 | 5 | `vscweb/rustcode/rustcode-vcs.js` | 新增文件（约 970 行，独立脚本，不碰 bundle） | 接管原生 SCM 视图：克隆（git/svn）、提交、打标签、推送/更新、切换仓库、欢迎页克隆入口 |
+| 6 | `vscweb/rustcode/rustcode-egg.js` | 新增文件（约 580 行，独立脚本，不碰 bundle） | 欢迎页上画正方形进俄罗斯方块 |
 
-`index.html` 只追加了第 4 行的一条 `<script>`，其余未动。其中的 `{{WORKBENCH_WEB_CONFIGURATION}}` / `{{WORKBENCH_AUTH_SESSION}}` 占位符由 Rust 在返回 HTML 时替换（见 `src-rs/src/http.rs::render_index`）。
+`index.html` 只追加了第 4 行的两条 `<script>`，其余未动。其中的 `{{WORKBENCH_WEB_CONFIGURATION}}` / `{{WORKBENCH_AUTH_SESSION}}` 占位符由 Rust 在返回 HTML 时替换（见 `src-rs/src/http.rs::render_index`）。
 
 ## 2. 注入点 1：注册本地 pty 后端
 
@@ -129,6 +130,30 @@ printf "\001B<seq>\001"; ( <cmd> ) 2>&1; printf "\001E<seq>%s\001" "$?"; echo
 **边界**：只管工作目录内仓库的内容与版本，不替用户保存凭据；推送要凭据时由用户自行决定是否在终端里输入。缺 `svn` 客户端时直接提示 Termux / Debian 系各自的安装命令。
 
 **回滚**：删掉 `vscweb/rustcode/rustcode-vcs.js`，并移除 `index.html` 里那行 `<script>`；bundle 未受影响，页面回到原生空态。
+
+
+## 6. 欢迎页彩蛋（rustcode-egg.js）
+
+**玩法**：在欢迎页那一屏（Start / Recent / Walkthroughs 所在页面）按住鼠标或用手指画一个闭合的正方形，直接进一局俄罗斯方块。写代码时不会误触，因为手势只认 `.gettingStartedContainer` 里面。
+
+**手势判定**：不等待 pointerup，在 `pointermove` 里就地判，四条一起满足才触发。
+
+| 条件 | 值 | 目的 |
+| --- | --- | --- |
+| 轨迹总长 | ≥ 140px | 手一抖不算 |
+| 四个方向 | ↑ ↓ ← → 都出现过 | 排除来回直线、圈成圆 |
+| 收笔位置 | 距起点 ≤ 26px | 必须闭合 |
+| 外框 | 两边均 ≥ 46px，宽高比 0.72–1.4 | 必须接近正方 |
+
+方向不是按单次事件位移判的（指针事件密的时候单步只有几像素，会一个方向都记不到），而是累计位移到 12px 才落一个方向，跟事件频率无关。
+
+**和页面其它操作的冲突**：画到第三个方向时接管 `touchmove`（`preventDefault`），否则手机上画横边会把欢迎页滚走；触发后吞掉紧跟的那一记 `click`，避免手势起点落在 `New File...` 之类按钮上被附带点开；收笔时清掉拖动选中的文字。
+
+**方块规则**：10×20 棋盘，七种方块，旋转是矩阵转置 + 反向行，转不动就做 ±1 / ±2 的墙踢；有幽灵落点、下一个预览、每消 8 行升一级（起始 780ms 一格，每级 -70ms，下限 90ms），计分 100 / 300 / 600 / 1000。
+
+**操作**：键盘 `←` `→` 移动、`↑` 旋转、`↓` 软降、`空格` 落底、`Esc` 退出；触屏底部五个按钮（`←` `↻` `→` `↓` `落底`），按一下走一格，按住 320ms 后连发。
+
+**回滚**：删掉 `vscweb/rustcode/rustcode-egg.js`，并移除 `index.html` 里那行 `<script>`。
 
 
 ## 附：非 bundle 的资产替换
