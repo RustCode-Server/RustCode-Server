@@ -1,11 +1,14 @@
 /*
  * RustCode-Server :: rustcode-vcs.js
- * 在 IDE 页面里挂一个「仓库与版本」面板：
- *   1) 克隆：git clone / svn checkout，直接落到工作目录；
- *   2) 当仓库用：读状态、提交生成 commit、打 tag 生成版本、推送远端、初始化仓库。
+ * 把「仓库 · 版本」接进 VS Code Web 原生的「源代码管理」视图（左侧活动栏的分支图标），
+ * 同时在欢迎页的「Start」列表里加两条克隆入口。
  *
- * 实现方式：复用页面已有的 /ws/pty（与终端同一条链路），开一个隐藏 shell 会话执行命令，
- * 因此后端不需要任何新接口，命令是真实执行的，不是模拟。
+ *   - 顶部：当前仓库（分支 / 提交 / 远端），提交说明框 + 提交按钮，与原版 SCM 视图同一位置；
+ *   - 中间：更改列表（git status / svn status 的真实结果）；
+ *   - 下面：克隆（git clone / svn checkout）、打标签、推送、初始化；
+ *   - 全部命令走页面已有的 /ws/pty，在本机工作目录里真实执行，使用本机 git / svn 的配置。
+ *
+ * 不启动扩展宿主，也不改后端：只是接管空着的 SCM 视图容器。
  */
 (function () {
 	"use strict";
@@ -15,14 +18,16 @@
 
 	var SO = "\u0001";             // 标记字节，输出里出现它就是我们的界桩
 	var PTY_ID = "rustcode-vcs";   // 隐藏会话 id
-	var NS = "rcsvcs";
+	var ROOT_ID = "rcs-root";
 
 	var ws = null;
 	var ptyReady = null;
 	var seq = 0;
 	var pend = null;               // 当前等待中的命令
 	var chain = Promise.resolve(); // 串行队列
-	var pwd = "";
+	var cwd = "";                  // 终端起始目录（本机工作目录）
+	var repoDir = "";              // 当前操作的仓库目录，默认就是 cwd
+	var state = { kind: "none", branch: "", head: "", remote: "", tags: [], changes: [], cands: [] };
 	var ansi = /\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007]*(\u0007|\u001b\\)|\u001b[()][A-Za-z0-9]|\u001b[@-Z\\-_]/g;
 
 	/* ---------------- 工具 ---------------- */
@@ -61,6 +66,13 @@
 		var v = String(value == null ? "" : value);
 		if (/[\n\r\u0000]/.test(v)) throw new Error("内容里不能有换行");
 		return v.trim();
+	}
+
+	function el(tag, cls, text) {
+		var node = document.createElement(tag);
+		if (cls) node.className = cls;
+		if (text != null) node.textContent = text;
+		return node;
 	}
 
 	/* ---------------- pty 通道 ---------------- */
@@ -182,362 +194,776 @@
 		return job;
 	}
 
-	/* ---------------- 命令封装 ---------------- */
+	/* ---------------- 本机命令 ---------------- */
 
-	function gitStatus(dir) {
-		var d = q(dir);
+	// 读当前工作目录与 git 身份（本机配置，没配就留空）
+	function probe() {
+		return exec("stty -echo 2>/dev/null; PS1=; PS2=; pwd; printf 'user=%s\\n' \"$(git config user.name 2>/dev/null)\"; printf 'mail=%s\\n' \"$(git config user.email 2>/dev/null)\"", 20000).then(
+			function (r) {
+				var lines = r.out.split("\n").filter(function (l) {
+					return l.trim() !== "";
+				});
+				var dir = "";
+				for (var i = 0; i < lines.length; i++) {
+					if (lines[i].indexOf("user=") === 0 || lines[i].indexOf("mail=") === 0) continue;
+					dir = lines[i].trim();
+				}
+				if (dir && !cwd) cwd = dir;
+				if (!repoDir) repoDir = cwd;
+				return repoDir;
+			}
+		);
+	}
+
+	function repoPath() {
+		return repoDir || cwd || ".";
+	}
+
+	// 一次拿全：种类、分支、提交、远端、标签、更改列表
+	function readState() {
+		var d = q(repoPath());
 		var script = [
-			'cd ' + d + ' 2>/dev/null || { echo "kind=missing"; exit 0; }',
+			'cd ' + d + ' 2>/dev/null || { echo "@kind=missing"; exit 0; }',
 			'if [ -d .git ]; then',
-			'  echo "kind=git"',
-			'  echo "branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"',
-			'  echo "head=$(git rev-parse --short HEAD 2>/dev/null)"',
-			'  echo "dirty=$(git status --porcelain 2>/dev/null | wc -l | tr -d \' \')"',
-			'  echo "tags=$(git tag 2>/dev/null | wc -l | tr -d \' \')"',
-			'  echo "remote=$(git remote 2>/dev/null | head -n 1)"',
+			'  echo "@kind=git"',
+			'  echo "@branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"',
+			'  echo "@head=$(git rev-parse --short HEAD 2>/dev/null)"',
+			'  echo "@remote=$(git remote get-url origin 2>/dev/null || git remote 2>/dev/null | head -n 1)"',
+			'  echo "@tags=$(git tag --list 2>/dev/null | sort -V | tail -n 12 | tr "\\n" " ")"',
+			'  git status --porcelain=v1 -uall 2>/dev/null | sed "s/^/@ch=/";',
 			'elif [ -d .svn ]; then',
-			'  echo "kind=svn"',
-			'  echo "head=$(svn info 2>/dev/null | sed -n \'s/^Revision: //p\')"',
-			'  echo "remote=$(svn info 2>/dev/null | sed -n \'s/^URL: //p\')"',
-			'else echo "kind=none"; fi',
+			'  echo "@kind=svn"',
+			'  echo "@branch=$(svn info --show-item relative-url 2>/dev/null | sed "s|^\\^/||")"',
+			'  echo "@head=$(svn info --show-item last-changed-revision 2>/dev/null)"',
+			'  echo "@remote=$(svn info 2>/dev/null | sed -n \'s/^URL: //p\')"',
+			'  svn status 2>/dev/null | sed "s/^/@ch=/";',
+			'else echo "@kind=none"; fi',
+			'( cd ' + q(cwd || ".") + ' 2>/dev/null && for d in */ ; do',
+			'  if [ -d "$d/.git" ] || [ -d "$d/.svn" ]; then echo "@cand=${d%/}"; fi',
+			'done ) 2>/dev/null',
 		].join("\n");
-		return exec(script, 30000);
+		return exec(script, 30000).then(parseState);
 	}
 
-	function parseKV(out) {
-		var map = {};
-		out.split("\n").forEach(function (line) {
-			var i = line.indexOf("=");
-			if (i > 0) map[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+	function parseState(r) {
+		var next = { kind: "none", branch: "", head: "", remote: "", tags: [], changes: [], cands: [] };
+		r.out.split("\n").forEach(function (line) {
+			if (line.indexOf("@kind=") === 0) next.kind = line.slice(6).trim();
+			else if (line.indexOf("@branch=") === 0) next.branch = line.slice(8).trim();
+			else if (line.indexOf("@head=") === 0) next.head = line.slice(6).trim();
+			else if (line.indexOf("@remote=") === 0) next.remote = line.slice(8).trim();
+			else if (line.indexOf("@tags=") === 0) next.tags = line.slice(6).trim().split(/\s+/).filter(Boolean);
+			else if (line.indexOf("@cand=") === 0) next.cands.push(line.slice(6).trim());
+			else if (line.indexOf("@ch=") === 0) {
+				var raw = line.slice(4);
+				var code = raw.slice(0, 2);
+				var path = raw.slice(2).trim();
+				if (path) next.changes.push({ code: code.trim() || "?", path: path, stage: code.charAt(0) !== " " && code.charAt(0) !== "" });
+			}
 		});
-		return map;
+		if (next.kind === "svn") {
+			var rel = String(next.branch || "").replace(/^\^\//, "").replace(/\/+$/, "");
+			if (!rel) {
+				var segs = String(next.remote || "").split("/").filter(Boolean);
+				rel = segs.length ? segs[segs.length - 1] : "svn";
+			}
+			next.branch = rel;
+		}
+		return next;
 	}
+
+	/* ---------------- 原生外观 ---------------- */
+
+	var CSS = [
+		"#rcs-root{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden;",
+		"background:var(--vscode-sideBar-background);color:var(--vscode-sideBar-foreground,var(--vscode-foreground));",
+		"font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);}",
+		"#rcs-root *{box-sizing:border-box;}",
+		"#rcs-root .rcs-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;}",
+		"#rcs-root .rcs-sec{border-top:1px solid var(--vscode-sideBarSectionHeader-border,transparent);}",
+
+		/* 仓库行：和原版 SCM 视图仓库行同高、同缩进 */
+		"#rcs-root .rcs-repo{padding:4px 8px 6px;display:flex;flex-direction:column;gap:2px;}",
+		"#rcs-root .rcs-repo-line{display:flex;align-items:center;gap:6px;height:22px;",
+		"color:var(--vscode-sideBarSectionHeader-foreground,var(--vscode-foreground));}",
+		"#rcs-root .rcs-repo-line .codicon{font-size:14px;flex:none;opacity:.9;}",
+		"#rcs-root .rcs-branch{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+		"#rcs-root .rcs-head{font-family:var(--vscode-editor-font-family,monospace);font-size:11px;",
+		"color:var(--vscode-descriptionForeground);flex:none;}",
+		"#rcs-root .rcs-spacer{flex:1 1 auto;}",
+		"#rcs-root .rcs-sub{font-size:11px;color:var(--vscode-descriptionForeground);overflow:hidden;",
+		"text-overflow:ellipsis;white-space:nowrap;padding-left:20px;}",
+
+		/* 图标按钮：无边框，hover 才出底色，跟原版标题栏按钮一致 */
+		"#rcs-root .rcs-ibtn{flex:none;display:inline-flex;align-items:center;justify-content:center;",
+		"width:20px;height:20px;border:0;border-radius:5px;background:transparent;cursor:pointer;padding:0;",
+		"color:var(--vscode-icon-foreground,var(--vscode-foreground));font-size:13px;line-height:1;opacity:.85;}",
+		"#rcs-root .rcs-ibtn:hover{background:var(--vscode-toolbar-hoverBackground,rgba(128,128,128,.2));opacity:1;}",
+		"#rcs-root .rcs-ibtn:disabled{opacity:.35;cursor:default;background:transparent;}",
+
+		/* 提交输入区 */
+		"#rcs-root .rcs-compose{padding:2px 8px 8px;display:flex;flex-direction:column;gap:6px;}",
+		"#rcs-root textarea.rcs-msg{width:100%;min-height:58px;max-height:120px;resize:vertical;padding:4px 6px;",
+		"border:1px solid var(--vscode-input-border,var(--vscode-input-background));border-radius:2px;",
+		"background:var(--vscode-input-background);color:var(--vscode-input-foreground);",
+		"font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);line-height:1.5;outline:none;}",
+		"#rcs-root textarea.rcs-msg::placeholder,input.rcs-input::placeholder{color:var(--vscode-input-placeholderForeground);}",
+		"#rcs-root textarea.rcs-msg:focus{border-color:var(--vscode-focusBorder);}",
+		"#rcs-root input.rcs-input{width:100%;padding:3px 6px;height:24px;",
+		"border:1px solid var(--vscode-input-border,var(--vscode-input-background));border-radius:2px;",
+		"background:var(--vscode-input-background);color:var(--vscode-input-foreground);",
+		"font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);outline:none;}",
+		"#rcs-root input.rcs-input:focus{border-color:var(--vscode-focusBorder);}",
+		"#rcs-root .rcs-row{display:flex;align-items:center;gap:6px;}",
+		"#rcs-root .rcs-row .rcs-btn{flex:none;}",
+
+		/* 按钮：原版 --vscode-button-* 变量，主按钮为实心 */
+		"#rcs-root .rcs-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;",
+		"height:26px;padding:0 10px;border:1px solid transparent;border-radius:2px;cursor:pointer;",
+		"font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);",
+		"background:var(--vscode-button-secondaryBackground,#3a3d41);",
+		"color:var(--vscode-button-secondaryForeground,#ccc);}",
+		"#rcs-root .rcs-btn:hover{background:var(--vscode-button-secondaryHoverBackground,#45494e);}",
+		"#rcs-root .rcs-btn.primary{background:var(--vscode-button-background);color:var(--vscode-button-foreground);}",
+		"#rcs-root .rcs-btn.primary:hover{background:var(--vscode-button-hoverBackground);}",
+		"#rcs-root .rcs-btn:disabled{opacity:.5;cursor:default;}",
+		"#rcs-root select.rcs-kind{flex:none;width:74px;height:24px;border-radius:2px;padding:0 4px;",
+		"border:1px solid var(--vscode-dropdown-border,var(--vscode-dropdown-background));",
+		"background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);",
+		"font-family:var(--vscode-font-family);font-size:var(--vscode-font-size);outline:none;}",
+
+		/* 分组标题：照原版 pane-header 的样子 */
+		"#rcs-root .rcs-head-row{display:flex;align-items:center;gap:6px;padding:0 8px;height:22px;",
+		"color:var(--vscode-sideBarSectionHeader-foreground,var(--vscode-foreground));",
+		"background:var(--vscode-sideBarSectionHeader-background,transparent);",
+		"border-top:1px solid var(--vscode-sideBarSectionHeader-border,transparent);",
+		"text-transform:uppercase;font-size:11px;letter-spacing:.04em;user-select:none;}",
+		"#rcs-root .rcs-head-row .rcs-title{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+		"#rcs-root .rcs-count{flex:none;min-width:16px;height:16px;padding:0 5px;border-radius:8px;",
+		"background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);",
+		"font-size:11px;line-height:16px;text-align:center;text-transform:none;}",
+		"#rcs-root .rcs-caret{width:16px;text-align:center;opacity:.7;cursor:pointer;flex:none;font-size:11px;}",
+
+		/* 更改列表 */
+		"#rcs-root .rcs-list{padding-bottom:2px;}",
+		"#rcs-root .rcs-item{display:flex;align-items:center;gap:6px;height:22px;padding:0 8px 0 22px;",
+		"cursor:pointer;color:var(--vscode-foreground);white-space:nowrap;overflow:hidden;}",
+		"#rcs-root .rcs-item:hover{background:var(--vscode-list-hoverBackground);}",
+		"#rcs-root .rcs-item .rcs-file{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;}",
+		"#rcs-root .rcs-item .rcs-dir{color:var(--vscode-descriptionForeground);}",
+		"#rcs-root .rcs-item .rcs-code{flex:none;width:14px;text-align:center;font-size:11px;font-weight:600;",
+		"font-family:var(--vscode-editor-font-family,monospace);}",
+		"#rcs-root .rcs-item .rcs-code.M{color:var(--vscode-gitDecoration-modifiedResourceForeground,#e2c08d);}",
+		"#rcs-root .rcs-item .rcs-code.A{color:var(--vscode-gitDecoration-addedResourceForeground,#81b88b);}",
+		"#rcs-root .rcs-item .rcs-code.D{color:var(--vscode-gitDecoration-deletedResourceForeground,#c74e39);}",
+		"#rcs-root .rcs-item .rcs-code.U,#rcs-root .rcs-item .rcs-code\\?{color:var(--vscode-gitDecoration-untrackedResourceForeground,#73c991);}",
+		"#rcs-root .rcs-empty{padding:4px 8px 6px 22px;color:var(--vscode-descriptionForeground);font-size:12px;}",
+		"#rcs-root .rcs-actions-line{display:flex;justify-content:flex-end;gap:4px;padding:2px 6px 4px;}",
+
+		/* 底部输出 */
+		"#rcs-root pre.rcs-log{margin:0;padding:4px 8px 8px;font-family:var(--vscode-editor-font-family,monospace);",
+		"font-size:11px;line-height:1.45;color:var(--vscode-descriptionForeground);white-space:pre-wrap;",
+		"word-break:break-word;max-height:120px;overflow:auto;}",
+		"#rcs-root pre.rcs-log.bad{color:var(--vscode-errorForeground,#f48771);}",
+		"#rcs-root .rcs-hint{font-size:11px;color:var(--vscode-descriptionForeground);padding:0 8px 6px;}",
+	].join("");
 
 	/* ---------------- 界面 ---------------- */
 
-	var CSS = [
-		"#rcsvcs-launch{position:fixed;right:16px;bottom:36px;z-index:99999;display:flex;align-items:center;gap:7px;",
-		"padding:8px 13px;border-radius:999px;background:#252526;border:1px solid #3a3a3a;color:#d4d4d4;",
-		"font:12.5px/1 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;letter-spacing:.02em;",
-		"box-shadow:0 6px 22px rgba(0,0,0,.45);cursor:pointer;user-select:none;transition:border-color .18s,color .18s,transform .18s}",
-		"#rcsvcs-launch:hover{border-color:#ff8d55;color:#fff;transform:translateY(-1px)}",
-		"#rcsvcs-launch svg{width:13px;height:13px;stroke:#ff8d55;fill:none;stroke-width:2}",
-		"#rcsvcs-panel{position:fixed;right:16px;bottom:80px;z-index:100000;width:340px;max-width:calc(100vw - 32px);max-height:min(72vh,640px);display:none;",
-		"flex-direction:column;background:#1f1f1f;border:1px solid #37373a;border-radius:12px;color:#cccccc;",
-		"box-shadow:0 22px 60px rgba(0,0,0,.6);font:12px/1.5 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;overflow:hidden}",
-		"#rcsvcs-panel.open{display:flex}",
-		"#rcsvcs-panel header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid #2e2e30;background:#252526}",
-		"#rcsvcs-panel header b{font-size:12.5px;font-weight:600;letter-spacing:.02em;color:#e6e6e6}",
-		"#rcsvcs-panel header .path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-		"font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#7d7d7d}",
-		"#rcsvcs-panel header button{background:none;border:0;color:#8a8a8a;font-size:15px;line-height:1;cursor:pointer;padding:2px 4px}",
-		"#rcsvcs-panel header button:hover{color:#fff}",
-		"#rcsvcs-body{padding:12px;overflow:auto;display:flex;flex-direction:column;gap:9px}",
-		"#rcsvcs-body .sec{font-size:10.5px;letter-spacing:.14em;color:#757575;margin-top:5px;text-transform:uppercase}",
-		"#rcsvcs-body .row{display:flex;gap:6px;align-items:center}",
-		"#rcsvcs-body input,#rcsvcs-body select{flex:1;min-width:0;background:#141414;border:1px solid #3a3a3c;border-radius:6px;",
-		"color:#dcdcdc;font:12px ui-sans-serif,system-ui,sans-serif;padding:6px 8px;outline:none}",
-		"#rcsvcs-body input:focus,#rcsvcs-body select:focus{border-color:#ff8d55}",
-		"#rcsvcs-body select{flex:0 0 74px}",
-		"#rcsvcs-body button{flex:none;background:#2d2d30;border:1px solid #414144;border-radius:6px;color:#d8d8d8;",
-		"font:12px ui-sans-serif,system-ui,sans-serif;padding:6px 11px;cursor:pointer;transition:.16s}",
-		"#rcsvcs-body button:hover:not(:disabled){border-color:#ff8d55;color:#fff;background:#333}",
-		"#rcsvcs-body button.primary{background:#ff8d55;border-color:#ff8d55;color:#1a1005;font-weight:600}",
-		"#rcsvcs-body button.primary:hover:not(:disabled){background:#ffa06e;border-color:#ffa06e;color:#1a1005}",
-		"#rcsvcs-body button:disabled{opacity:.45;cursor:default}",
-		"#rcsvcs-stat{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:#9cdcfe;",
-		"background:#161616;border:1px solid #2c2c2e;border-radius:6px;padding:6px 8px;white-space:pre-wrap;word-break:break-all}",
-		"#rcsvcs-out{margin:0;max-height:132px;overflow:auto;background:#141414;border:1px solid #2c2c2e;border-radius:6px;",
-		"padding:7px 8px;font-family:ui-monospace,Menlo,monospace;font-size:11px;color:#b9b9b9;white-space:pre-wrap;word-break:break-word}",
-		"#rcsvcs-out.bad{color:#f48771}",
-		"#rcsvcs-body .tip{font-size:11px;color:#8a8a8a;margin-top:-3px}",
-	].join("");
+	var root = null;
+	var busyFlag = false;
 
-	function install() {
-		var style = document.createElement("style");
-		style.textContent = CSS;
-		document.head.appendChild(style);
+	function say(text, bad) {
+		if (!root) return;
+		var log = root.querySelector(".rcs-log");
+		if (!log) return;
+		log.textContent = text || "（没有输出）";
+		log.className = "rcs-log" + (bad ? " bad" : "");
+	}
 
-		var launch = document.createElement("div");
-		launch.id = "rcsvcs-launch";
-		launch.innerHTML =
-			'<svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round">' +
-			'<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/>' +
-			'<path d="M6 8.5v7M18 10.5c0 4-3 4-6 5"/></svg><span>仓库 · 版本</span>';
-		document.body.appendChild(launch);
-
-		var panel = document.createElement("div");
-		panel.id = "rcsvcs-panel";
-		panel.innerHTML =
-			'<header><b>仓库与版本</b><span class="path" id="rcsvcs-pwd">连接中…</span>' +
-			'<button id="rcsvcs-close" title="关闭">×</button></header>' +
-			'<div id="rcsvcs-body">' +
-			'<div class="sec">克隆到工作目录</div>' +
-			'<div class="row"><select id="rcsvcs-kind"><option value="git">Git</option><option value="svn">SVN</option></select>' +
-			'<input id="rcsvcs-url" placeholder="https://github.com/user/repo.git" spellcheck="false"></div>' +
-			'<div class="row"><input id="rcsvcs-dir" placeholder="目标目录（留空取仓库名）" spellcheck="false">' +
-			'<button id="rcsvcs-clone" class="primary">克隆</button></div>' +
-			'<div class="sec">当前仓库</div>' +
-			'<div class="row"><input id="rcsvcs-repo" value="." spellcheck="false">' +
-			'<button id="rcsvcs-status">读取状态</button></div>' +
-			'<div id="rcsvcs-stat">—</div>' +
-			'<div class="sec">生成版本</div>' +
-			'<div class="row"><input id="rcsvcs-msg" placeholder="提交说明，例如：整理 v0.11 结构">' +
-			'<button id="rcsvcs-commit">提交</button></div>' +
-			'<div class="row"><input id="rcsvcs-tag" placeholder="标签名，例如 v0.11">' +
-			'<button id="rcsvcs-tagbtn">打标签</button></div>' +
-			'<div class="row"><button id="rcsvcs-init">初始化仓库</button><button id="rcsvcs-push">推送远端</button>' +
-			'<button id="rcsvcs-reload">刷新页面</button></div>' +
-			'<pre id="rcsvcs-out">就绪。克隆、提交、打标签都在工作目录里真实执行，终端里可直接 cd 进去。</pre>' +
-			'</div>';
-		document.body.appendChild(panel);
-
-		var $ = function (id) {
-			return document.getElementById(id);
-		};
-		var out = $("rcsvcs-out");
-		var stat = $("rcsvcs-stat");
-		var repoInput = $("rcsvcs-repo");
-
-		function say(text, bad) {
-			out.textContent = text || "（没有输出）";
-			out.className = bad ? "bad" : "";
-		}
-
-		function busy(on) {
-			["rcsvcs-clone", "rcsvcs-status", "rcsvcs-commit", "rcsvcs-tagbtn", "rcsvcs-init", "rcsvcs-push"].forEach(function (id) {
-				var el = $(id);
-				if (el) el.disabled = !!on;
-			});
-		}
-
-		function repoPath() {
-			var rel = safe(repoInput.value) || ".";
-			if (pwd && rel !== "." && rel.charAt(0) !== "/") return pwd + "/" + rel.replace(/^\.\//, "");
-			if (rel.charAt(0) === "/") return rel;
-			return pwd || ".";
-		}
-
-		function renderStat(map) {
-			var kind = map.kind || "none";
-			if (kind === "missing") {
-				stat.textContent = "目录不存在：" + repoPath();
-				return;
+	function setBusy(on) {
+		busyFlag = !!on;
+		if (!root) return;
+		root.querySelectorAll(".rcs-btn,.rcs-ibtn,.rcs-kind,.rcs-input,.rcs-msg").forEach(function (b) {
+			if (on) {
+				b.setAttribute("data-was", b.disabled ? "1" : "0");
+				b.disabled = true;
+			} else {
+				b.disabled = b.getAttribute("data-was") === "1";
 			}
-			if (kind === "none") {
-				stat.textContent = "这里还不是版本库。可以点「初始化仓库」，或先克隆一个。";
-				return;
-			}
-			if (kind === "svn") {
-				stat.textContent = "SVN · r" + (map.head || "?") + "\n" + (map.remote || "");
-				return;
-			}
-			var bits = [];
-			bits.push("Git · " + (map.branch || "HEAD"));
-			bits.push(map.head || "无提交");
-			bits.push((map.dirty || "0") + " 处改动");
-			bits.push((map.tags || "0") + " 个版本");
-			stat.textContent = bits.join(" · ") + (map.remote ? "\n远端 " + map.remote : "\n未配置远端");
-		}
-
-		function refresh() {
-			return gitStatus(repoPath()).then(function (r) {
-				renderStat(parseKV(r.out));
-			});
-		}
-
-		function done(msg, bad) {
-			busy(false);
-			say(msg, bad);
-		}
-
-		launch.addEventListener("click", function () {
-			panel.classList.toggle("open");
-			if (!panel.classList.contains("open")) return;
-			exec("stty -echo 2>/dev/null; PS1=; PS2=; pwd", 20000)
-				.then(function (r) {
-					var lines = clean(r.out)
-						.split("\n")
-						.filter(function (l) {
-							return l.trim() !== "";
-						});
-					pwd = (lines.length ? lines[lines.length - 1] : "").trim();
-					$("rcsvcs-pwd").textContent = pwd || "未知";
-					$("rcsvcs-pwd").title = pwd || "";
-					return refresh();
-				})
-				.catch(function (e) {
-					say("pty 通道不可用：" + e.message, true);
-				});
-		});
-
-		$("rcsvcs-close").addEventListener("click", function () {
-			panel.classList.remove("open");
-		});
-
-		document.addEventListener("keydown", function (e) {
-			if (e.key === "Escape") panel.classList.remove("open");
-		});
-
-		$("rcsvcs-clone").addEventListener("click", function () {
-			var kind = $("rcsvcs-kind").value;
-			var url, dir;
-			try {
-				url = safe($("rcsvcs-url").value);
-				dir = safe($("rcsvcs-dir").value);
-			} catch (e) {
-				return say(e.message, true);
-			}
-			if (!url) return say("先填仓库地址", true);
-			if (!dir) {
-				dir = url.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, "") || "repo";
-			}
-			if (/[\s;|&$`]/.test(url)) return say("地址里不要带空格或 shell 符号", true);
-
-			busy(true);
-			say("正在" + (kind === "svn" ? "检出" : "克隆") + "：" + url + " → " + dir);
-
-			// 先确认本机有这个客户端，缺了就直说该装什么，不要让它跑到一半才报 command not found
-			var client = kind === "svn" ? "svn" : "git";
-			exec("command -v " + client + " || echo MISSING", 15000).then(function (probe) {
-				if (!probe.out || probe.out.indexOf("MISSING") >= 0) {
-					busy(false);
-					var hint =
-						client === "svn"
-							? "本机没有 svn 客户端。Termux 上装：~/pkg-fix inst svn；Debian/Ubuntu：apt install subversion。装完再点克隆。"
-							: "本机没有 git 客户端，先装 git 再克隆。";
-					return say(hint, true);
-				}
-				startClone(client);
-			});
-
-			var cmd =
-				kind === "svn"
-					? "cd " + q(pwd) + " && svn checkout " + q(url) + " " + q(dir) + " && svn info " + q(dir)
-					: "cd " + q(pwd) + " && git clone -- " + q(url) + " " + q(dir) + " && cd " + q(dir) + " && git log --oneline -1";
-			function startClone(clientName) {
-				exec(cmd, 600000)
-					.then(function (r) {
-						if (r.code !== 0) return done("失败：\n" + r.out, true);
-						repoInput.value = dir;
-						$("rcsvcs-dir").value = "";
-						return refresh().then(function () {
-							done("完成：\n" + r.out + "\n\n目录：" + pwd + "/" + dir + "（终端里可直接 cd 进去）", false);
-						});
-					})
-					.catch(function (e) {
-						done(e.message, true);
-					});
-			}
-		});
-
-		$("rcsvcs-status").addEventListener("click", function () {
-			busy(true);
-			refresh()
-				.then(function () {
-					done("状态已更新。", false);
-				})
-				.catch(function (e) {
-					done(e.message, true);
-				});
-		});
-
-		$("rcsvcs-commit").addEventListener("click", function () {
-			var msg;
-			try {
-				msg = safe($("rcsvcs-msg").value);
-			} catch (e) {
-				return say(e.message, true);
-			}
-			if (!msg) return say("写一句提交说明", true);
-			busy(true);
-			var cmd =
-				"cd " + q(repoPath()) + " && git add -A && git -c user.name=\"$(git config user.name || echo RustCode)\" " +
-				"-c user.email=\"$(git config user.email || echo rustcode@localhost)\" commit -m " + q(msg) +
-				" && git log --oneline -1";
-			exec(cmd, 60000)
-				.then(function (r) {
-					if (r.code !== 0) {
-						if (/nothing to commit|没有需要提交/.test(r.out)) return done("没有需要提交的改动。", false);
-						return done("提交失败：\n" + r.out, true);
-					}
-					$("rcsvcs-msg").value = "";
-					return refresh().then(function () {
-						done("已生成提交：\n" + r.out, false);
-					});
-				})
-				.catch(function (e) {
-					done(e.message, true);
-				});
-		});
-
-		$("rcsvcs-tagbtn").addEventListener("click", function () {
-			var name;
-			try {
-				name = safe($("rcsvcs-tag").value);
-			} catch (e) {
-				return say(e.message, true);
-			}
-			if (!name) return say("先填标签名，例如 v0.11", true);
-			if (/\s/.test(name)) return say("标签名里不要有空格", true);
-			busy(true);
-			var who =
-				'git -c user.name="$(git config user.name || echo RustCode)" ' +
-				'-c user.email="$(git config user.email || echo rustcode@localhost)" ';
-			var cmd =
-				"cd " + q(repoPath()) + " && " + who + "tag -a " + q(name) + " -m " + q(name) +
-				" && git tag --list | sort -V | tail -n 5";
-			exec(cmd, 30000)
-				.then(function (r) {
-					if (r.code !== 0) return done("打标签失败：\n" + r.out, true);
-					$("rcsvcs-tag").value = "";
-					return refresh().then(function () {
-						done("版本已创建：\n" + r.out, false);
-					});
-				})
-				.catch(function (e) {
-					done(e.message, true);
-				});
-		});
-
-		$("rcsvcs-init").addEventListener("click", function () {
-			busy(true);
-			var cmd =
-				"mkdir -p " + q(repoPath()) + " && cd " + q(repoPath()) + " && git init -q && " +
-				"git rev-parse --is-inside-work-tree && git branch --show-current";
-			exec(cmd, 30000)
-				.then(function (r) {
-					if (r.code !== 0) return done("初始化失败：\n" + r.out, true);
-					return refresh().then(function () {
-						done("仓库已初始化：\n" + r.out, false);
-					});
-				})
-				.catch(function (e) {
-					done(e.message, true);
-				});
-		});
-
-		$("rcsvcs-push").addEventListener("click", function () {
-			busy(true);
-			say("正在推送…如果远端要凭据，会卡在这里直到超时。");
-			var cmd = "cd " + q(repoPath()) + " && git push --tags 2>&1 | tail -n 20";
-			exec(cmd, 120000)
-				.then(function (r) {
-					done(r.code === 0 ? "推送完成：\n" + r.out : "推送失败：\n" + r.out, r.code !== 0);
-				})
-				.catch(function (e) {
-					done(e.message, true);
-				});
-		});
-
-		$("rcsvcs-reload").addEventListener("click", function () {
-			location.reload();
 		});
 	}
 
+	function shortPath(p) {
+		var i = p.lastIndexOf("/");
+		return i < 0 ? { dir: "", name: p } : { dir: p.slice(0, i + 1), name: p.slice(i + 1) };
+	}
+
+	function render() {
+		if (!root) return;
+		var branch = root.querySelector(".rcs-branch");
+		var head = root.querySelector(".rcs-head");
+		var sub = root.querySelector(".rcs-sub");
+		var list = root.querySelector(".rcs-list");
+		var count = root.querySelector(".rcs-count");
+		var tagsEl = root.querySelector(".rcs-tags");
+
+		if (state.kind === "missing") {
+			branch.textContent = "工作目录不存在";
+			head.textContent = "";
+			sub.textContent = repoPath();
+			list.innerHTML = "";
+			count.textContent = "0";
+			return;
+		}
+		if (state.kind === "none") {
+			branch.textContent = "没有版本库";
+			head.textContent = "";
+			sub.textContent = repoPath() + " · 可初始化或克隆";
+			count.textContent = "0";
+			tagsEl.textContent = "—";
+			list.innerHTML = "";
+			var cands = state.cands || [];
+			if (cands.length) {
+				list.appendChild(el("div", "rcs-empty", "这个目录下有 " + cands.length + " 个仓库，点一个切过去："));
+				cands.forEach(function (name) {
+					var row = el("div", "rcs-item");
+					row.style.paddingLeft = "8px";
+					row.appendChild(el("span", "rcs-file", name));
+					row.addEventListener("click", function () {
+						repoDir = (cwd || ".").replace(/\/+$/, "") + "/" + name;
+						refresh().then(function () {
+							say("已切到 " + repoDir);
+						});
+					});
+					list.appendChild(row);
+				});
+			} else {
+				list.appendChild(el("div", "rcs-empty", "这个目录还不是版本库。点「初始化」，或从下面克隆一个。"));
+			}
+			var pb = root.querySelector('[data-act="push"]');
+			if (pb) pb.textContent = "推送";
+			return;
+		}
+
+		branch.textContent = state.branch || "HEAD";
+		head.textContent = state.kind === "svn" && state.head ? "r" + state.head : state.head || "";
+		sub.textContent = repoPath() + (state.remote ? " · " + state.remote : " · 未配置远端");
+
+		count.textContent = String(state.changes.length);
+		list.innerHTML = "";
+		if (!state.changes.length) {
+			list.appendChild(el("div", "rcs-empty", "没有未提交的改动。"));
+		} else {
+			state.changes.slice(0, 400).forEach(function (c) {
+				var row = el("div", "rcs-item");
+				row.title = c.code + "  " + c.path;
+				var name = shortPath(c.path);
+				var file = el("span", "rcs-file");
+				if (name.dir) file.appendChild(el("span", "rcs-dir", name.dir));
+				file.appendChild(el("span", null, name.name));
+				row.appendChild(file);
+				row.appendChild(el("span", "rcs-code " + c.code.charAt(0), c.code.charAt(0) === "?" ? "U" : c.code.charAt(0)));
+				// 点一下把路径放进口袋：写进提交说明框上方不可行，这里就复制到剪贴板，跟原版点文件名给路径一致
+				row.addEventListener("click", function () {
+					try {
+						navigator.clipboard.writeText(c.path);
+						say("已复制路径：" + c.path);
+					} catch (e) {
+						say(c.path);
+					}
+				});
+				list.appendChild(row);
+			});
+		}
+
+		tagsEl.textContent = state.tags.length ? "最近的版本：" + state.tags.join("  ") : "还没有版本标签";
+
+		var pushBtn = root.querySelector('[data-act="push"]');
+		if (pushBtn) pushBtn.textContent = state.kind === "svn" ? "更新" : "推送";
+		var commitBtn = root.querySelector('[data-act="commit"]');
+		if (commitBtn) commitBtn.disabled = state.kind !== "git" && state.kind !== "svn";
+	}
+
+	function refresh() {
+		return probe()
+			.then(readState)
+			.then(function (next) {
+				state = next;
+				render();
+				updateBadge();
+			});
+	}
+
+	// 活动栏分支图标上的角标：有改动就显示数字，跟原版一样
+	function updateBadge() {
+		try {
+			var ab = document.getElementById("workbench.parts.activitybar");
+			if (!ab) return;
+			var items = ab.querySelectorAll("li.action-item");
+			for (var i = 0; i < items.length; i++) {
+				var a = items[i].querySelector("a.action-label");
+				if (!a) continue;
+				var label = a.getAttribute("aria-label") || "";
+				if (label.indexOf("Source Control") < 0) continue;
+				var badge = items[i].querySelector(".badge");
+				var content = items[i].querySelector(".badge-content");
+				if (!badge || !content) return;
+				var n = state.kind === "git" || state.kind === "svn" ? state.changes.length : 0;
+				if (n > 0) {
+					content.textContent = String(n);
+					badge.style.display = "";
+				} else {
+					badge.style.display = "none";
+				}
+				return;
+			}
+		} catch (e) {
+			/* 角标只是锦上添花，出错不影响主流程 */
+		}
+	}
+
+	function build() {
+		root = el("div", null);
+		root.id = ROOT_ID;
+		root.innerHTML =
+			'<div class="rcs-repo">' +
+			'  <div class="rcs-repo-line">' +
+			'    <span class="codicon codicon-source-control"></span>' +
+			'    <span class="rcs-branch">连接中…</span>' +
+			'    <span class="rcs-head"></span>' +
+			'    <span class="rcs-spacer"></span>' +
+			'    <button class="rcs-ibtn" data-act="switch" title="切换工作目录下的其他仓库">' +
+			'      <span class="codicon codicon-repo"></span></button>' +
+			'    <button class="rcs-ibtn" data-act="refresh" title="刷新仓库状态">' +
+			'      <span class="codicon codicon-sync"></span></button>' +
+			'  </div>' +
+			'  <div class="rcs-sub">读取本机工作目录…</div>' +
+			'</div>' +
+			'<div class="rcs-compose">' +
+			'  <textarea class="rcs-msg" placeholder="提交说明（Ctrl+Enter 提交）" spellcheck="false"></textarea>' +
+			'  <div class="rcs-row">' +
+			'    <button class="rcs-btn primary" data-act="commit">提交</button>' +
+			'    <button class="rcs-btn" data-act="toggle-clone">克隆仓库</button>' +
+			'  </div>' +
+			'</div>' +
+			'<div class="rcs-scroll">' +
+			'  <div class="rcs-sec" data-box="clone" hidden>' +
+			'    <div class="rcs-head-row"><span class="rcs-title">克隆到工作目录</span></div>' +
+			'    <div style="padding:6px 8px;display:flex;flex-direction:column;gap:6px;">' +
+			'      <div class="rcs-row">' +
+			'        <select class="rcs-kind"><option value="git">Git</option><option value="svn">SVN</option></select>' +
+			'        <input class="rcs-input" data-field="url" placeholder="https://github.com/user/repo.git" spellcheck="false">' +
+			'      </div>' +
+			'      <div class="rcs-row">' +
+			'        <input class="rcs-input" data-field="dir" placeholder="目标目录（留空取仓库名）" spellcheck="false">' +
+			'        <button class="rcs-btn primary" data-act="clone">克隆</button>' +
+			'      </div>' +
+			'      <div class="rcs-hint">在本机执行 git clone / svn checkout，落到上面的工作目录。</div>' +
+			'    </div>' +
+			'  </div>' +
+			'  <div class="rcs-sec">' +
+			'    <div class="rcs-head-row">' +
+			'      <span class="rcs-caret codicon codicon-chevron-down" data-act="fold" data-target="list"></span>' +
+			'      <span class="rcs-title">更改</span>' +
+			'      <span class="rcs-count">0</span>' +
+			'      <button class="rcs-ibtn" data-act="stageall" title="全部暂存">' +
+			'        <span class="codicon codicon-check-all"></span></button>' +
+			'    </div>' +
+			'    <div class="rcs-list"></div>' +
+			'  </div>' +
+			'  <div class="rcs-sec">' +
+			'    <div class="rcs-head-row">' +
+			'      <span class="rcs-caret codicon codicon-chevron-down" data-act="fold" data-target="tags"></span>' +
+			'      <span class="rcs-title">版本</span>' +
+			'    </div>' +
+			'    <div style="padding:6px 8px;display:flex;flex-direction:column;gap:6px;">' +
+			'      <div class="rcs-row">' +
+			'        <input class="rcs-input" data-field="tag" placeholder="标签名，例如 v0.11" spellcheck="false">' +
+			'        <button class="rcs-btn" data-act="tag">打标签</button>' +
+			'      </div>' +
+			'      <div class="rcs-row">' +
+			'        <button class="rcs-btn" data-act="push">推送</button>' +
+			'        <button class="rcs-btn" data-act="init">初始化</button>' +
+			'        <button class="rcs-btn" data-act="reload">重载页面</button>' +
+			'      </div>' +
+			'      <div class="rcs-hint rcs-tags">—</div>' +
+			'    </div>' +
+			'  </div>' +
+			'  <div class="rcs-sec">' +
+			'    <div class="rcs-head-row"><span class="rcs-caret codicon codicon-chevron-down" data-act="fold" data-target="log"></span>' +
+			'    <span class="rcs-title">输出</span></div>' +
+			'    <pre class="rcs-log">就绪。这里的命令都在本机工作目录里真实执行，终端里可以直接 cd 进去。</pre>' +
+			'  </div>' +
+			'</div>';
+
+		root.addEventListener("click", onClick);
+		var msg = root.querySelector(".rcs-msg");
+		msg.addEventListener("keydown", function (e) {
+			if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+				e.preventDefault();
+				doCommit();
+			}
+		});
+		return root;
+	}
+
+	function onClick(e) {
+		var target = e.target.closest("[data-act]");
+		if (!target || busyFlag) return;
+		var act = target.getAttribute("data-act");
+		if (act === "fold") {
+			var box = target.closest(".rcs-sec").querySelector(".rcs-list,.rcs-hint.rcs-tags,.rcs-log");
+			if (!box) return;
+			var open = box.style.display !== "none";
+			box.style.display = open ? "none" : "";
+			target.className = "rcs-caret codicon " + (open ? "codicon-chevron-right" : "codicon-chevron-down");
+			return;
+		}
+		if (act !== "reload" && act !== "toggle-clone") setBusy(true);
+		var p;
+		switch (act) {
+			case "refresh":
+				p = refresh().then(function () {
+					say("状态已更新。");
+				});
+				break;
+			case "toggle-clone":
+				var boxEl = root.querySelector('[data-box="clone"]');
+				boxEl.hidden = !boxEl.hidden;
+				if (!boxEl.hidden) {
+					var u = root.querySelector('[data-field="url"]');
+					if (u) setTimeout(function () {
+						u.focus();
+					}, 0);
+					revealScm();
+				}
+				return;
+			case "commit":
+				p = doCommit();
+				break;
+			case "clone":
+				p = doClone();
+				break;
+			case "tag":
+				p = doTag();
+				break;
+			case "push":
+				p = doPush();
+				break;
+			case "init":
+				p = doInit();
+				break;
+			case "stageall":
+				p = exec("cd " + q(repoPath()) + " && git add -A && git status --porcelain | wc -l", 60000).then(function (r) {
+					if (r.code !== 0) {
+						say("暂存失败：\n" + r.out, true);
+						return;
+					}
+					say("已暂存全部改动，共 " + r.out.trim() + " 处待提交。");
+					return refresh();
+				});
+				break;
+			case "switch":
+				repoDir = cwd || ".";
+				p = refresh().then(function () {
+					say("已回到工作目录 " + repoDir);
+				});
+				break;
+			case "reload":
+				location.reload();
+				return;
+			default:
+				p = Promise.resolve();
+		}
+		if (p && p.then) p.then(function () { setBusy(false); }, function () { setBusy(false); });
+	}
+
+	/* ---------------- 动作 ---------------- */
+
+	function doCommit() {
+		var box = root.querySelector(".rcs-msg");
+		var msg;
+		try {
+			msg = safe(box.value);
+		} catch (err) {
+			say(err.message, true);
+			setBusy(false);
+			return Promise.resolve();
+		}
+		if (!msg) {
+			say("先写一句提交说明。", true);
+			setBusy(false);
+			box.focus();
+			return Promise.resolve();
+		}
+		var who =
+			'git -c user.name="$(git config user.name || echo RustCode)" ' +
+			'-c user.email="$(git config user.email || echo rustcode@localhost)" ';
+		var cmd =
+			state.kind === "svn"
+				? "cd " + q(repoPath()) + " && svn add --force . >/dev/null 2>&1; svn commit -m " + q(msg) + " && svn info --show-item last-changed-revision"
+				: "cd " + q(repoPath()) + " && git add -A && " + who + "commit -m " + q(msg) + " && git log --oneline -1";
+		return exec(cmd, 60000).then(function (r) {
+			if (r.code !== 0) {
+				if (/nothing to commit|nothing added|no changes added/i.test(r.out)) {
+					say("没有需要提交的改动。");
+				} else {
+					say("提交失败：\n" + r.out, true);
+				}
+				return;
+			}
+			box.value = "";
+			say("已提交：\n" + r.out);
+			return refresh();
+		});
+	}
+
+	function doTag() {
+		var input = root.querySelector('[data-field="tag"]');
+		var name;
+		try {
+			name = safe(input.value);
+		} catch (err) {
+			say(err.message, true);
+			setBusy(false);
+			return Promise.resolve();
+		}
+		if (!name) {
+			say("先填标签名，例如 v0.11。", true);
+			setBusy(false);
+			return Promise.resolve();
+		}
+		if (/\s/.test(name)) {
+			say("标签名里不能有空格。", true);
+			setBusy(false);
+			return Promise.resolve();
+		}
+		var who =
+			'git -c user.name="$(git config user.name || echo RustCode)" ' +
+			'-c user.email="$(git config user.email || echo rustcode@localhost)" ';
+		var cmd;
+		if (state.kind === "svn") {
+			var base = (state.remote || "").replace(/\/+$/, "");
+			if (!base) {
+				say("SVN 没有本地标签，需要一个远端地址才能建 tags 目录。", true);
+				setBusy(false);
+				return Promise.resolve();
+			}
+			cmd = "svn copy -m " + q("tag " + name) + " " + q(base) + " " + q(base + "/tags/" + name);
+		} else {
+			cmd = "cd " + q(repoPath()) + " && " + who + "tag -a " + q(name) + " -m " + q(name) + " && git tag --list | sort -V | tail -n 5";
+		}
+		return exec(cmd, 30000).then(function (r) {
+			if (r.code !== 0) {
+				say("打标签失败：\n" + r.out, true);
+				return;
+			}
+			input.value = "";
+			say("版本已创建：\n" + r.out);
+			return refresh();
+		});
+	}
+
+	function doInit() {
+		var cmd =
+			"mkdir -p " + q(repoPath()) + " && cd " + q(repoPath()) + " && git init -q && git rev-parse --is-inside-work-tree && git branch --show-current";
+		return exec(cmd, 30000).then(function (r) {
+			if (r.code !== 0) {
+				say("初始化失败：\n" + r.out, true);
+				return;
+			}
+			say("仓库已初始化：\n" + r.out);
+			return refresh();
+		});
+	}
+
+	function doPush() {
+		if (state.kind === "svn") {
+			say("正在从远端更新…");
+			return exec("cd " + q(repoPath()) + " && svn update 2>&1 | tail -n 20", 120000).then(function (r) {
+				say(r.code === 0 ? "已更新：\n" + r.out : "更新失败：\n" + r.out, r.code !== 0);
+				return refresh();
+			});
+		}
+		say("正在推送…远端要凭据时会停在这里，直到超时。");
+		var cmd = "cd " + q(repoPath()) + " && git push --tags 2>&1 | tail -n 20";
+		return exec(cmd, 120000).then(function (r) {
+			say(r.code === 0 ? "推送完成：\n" + r.out : "推送失败：\n" + r.out, r.code !== 0);
+			return refresh();
+		});
+	}
+
+	function doClone() {
+		var kind = root.querySelector(".rcs-kind").value;
+		var url, dir;
+		try {
+			url = safe(root.querySelector('[data-field="url"]').value);
+			dir = safe(root.querySelector('[data-field="dir"]').value);
+		} catch (err) {
+			say(err.message, true);
+			setBusy(false);
+			return Promise.resolve();
+		}
+		if (!url) {
+			say("先填仓库地址。", true);
+			setBusy(false);
+			return Promise.resolve();
+		}
+		if (/\s|[;|&$`]/.test(url)) {
+			say("地址里不要带空格或 shell 符号。", true);
+			setBusy(false);
+			return Promise.resolve();
+		}
+		if (!dir) dir = url.replace(/\/+$/, "").split("/").pop().replace(/\.git$/, "") || "repo";
+
+		var client = kind === "svn" ? "svn" : "git";
+		say("正在" + (kind === "svn" ? "检出" : "克隆") + "：" + url + " → " + dir);
+
+		return exec("command -v " + client + " >/dev/null 2>&1 && echo OK || echo MISSING", 15000).then(function (probe) {
+			if (probe.out.indexOf("OK") < 0) {
+				say(
+					client === "svn"
+						? "本机没有 svn 客户端。Termux：~/pkg-fix inst svn；Debian/Ubuntu：apt install subversion。装完再点一次。"
+						: "本机没有 git 客户端，先装 git。",
+					true
+				);
+				return;
+			}
+			var cmd =
+				kind === "svn"
+					? "cd " + q(cwd || ".") + " && svn checkout " + q(url) + " " + q(dir) + " && cd " + q(dir) + " && svn info --show-item last-changed-revision"
+					: "cd " + q(cwd || ".") + " && git clone --progress " + q(url) + " " + q(dir) + " && cd " + q(dir) + " && git log --oneline -1";
+			return exec(cmd, 600000).then(function (r) {
+				if (r.code !== 0) {
+					say("失败：\n" + r.out, true);
+					return;
+				}
+				root.querySelector('[data-field="dir"]').value = "";
+				root.querySelector('[data-field="url"]').value = "";
+				root.querySelector('[data-box="clone"]').hidden = true;
+				// 克隆完把工作目录切到新仓库，之后的提交/打标签都作用在它身上
+				repoDir = (cwd || ".").replace(/\/+$/, "") + "/" + dir;
+				say("完成：\n" + r.out + "\n\n已切到 " + repoDir);
+				return refresh();
+			});
+		});
+	}
+
+	/* ---------------- 挂载 ---------------- */
+
+	// 点活动栏的分支图标：把侧栏切到 SCM 视图
+	function revealScm() {
+		try {
+			var ab = document.getElementById("workbench.parts.activitybar");
+			if (!ab) return;
+			var items = ab.querySelectorAll("li.action-item");
+			for (var i = 0; i < items.length; i++) {
+				var a = items[i].querySelector("a.action-label");
+				if (a && (a.getAttribute("aria-label") || "").indexOf("Source Control") >= 0) {
+					if (items[i].getAttribute("aria-selected") !== "true") items[i].click();
+					return;
+				}
+			}
+		} catch (e) {
+			/* 点不到就算了，视图本身还在 */
+		}
+	}
+
+	function mount() {
+		var viewlet = document.getElementById("workbench.view.scm");
+		if (!viewlet) return false;
+		if (viewlet.querySelector("#" + ROOT_ID)) return true;
+
+		if (!root) {
+			var style = document.createElement("style");
+			style.textContent = CSS;
+			document.head.appendChild(style);
+			build();
+		}
+
+		// 原生 pane（无 provider 时的空 Changes）先藏起来，整个视图交给我们的内容，
+		// 这样不会出现「Drag a view here」之类的空提示
+		var paneView = viewlet.querySelector(".monaco-pane-view");
+		if (paneView) paneView.style.display = "none";
+		var empty = viewlet.querySelector(".empty-pane-message-area");
+		if (empty) empty.style.display = "none";
+
+		viewlet.appendChild(root);
+		refresh().catch(function (e) {
+			say("pty 通道不可用：" + e.message, true);
+		});
+		return true;
+	}
+
+	/* ---------------- 欢迎页入口 ---------------- */
+
+	function welcome() {
+		var containers = document.querySelectorAll(".gettingStartedContainer .start-container ul");
+		if (!containers.length) return;
+		for (var i = 0; i < containers.length; i++) {
+			var ul = containers[i];
+			if (ul.querySelector(".rcs-welcome-clone")) continue;
+			ul.appendChild(welcomeRow("git", "Clone Git Repository...", "把 Git 仓库克隆到本机工作目录"));
+			ul.appendChild(welcomeRow("svn", "Clone SVN Repository...", "把 SVN 仓库检出到本机工作目录"));
+		}
+	}
+
+	function welcomeRow(kind, label, title) {
+		var li = document.createElement("li");
+		var btn = document.createElement("button");
+		btn.className = "button-link rcs-welcome-clone";
+		btn.title = title;
+		btn.setAttribute("data-kind", kind);
+		var icon = document.createElement("div");
+		icon.className = "codicon " + (kind === "svn" ? "codicon-server" : "codicon-cloud-download") + " icon-widget";
+		var span = document.createElement("span");
+		span.textContent = label;
+		btn.appendChild(icon);
+		btn.appendChild(span);
+		btn.addEventListener("click", function () {
+			revealScm();
+			var tries = 0;
+			var timer = setInterval(function () {
+				if (!root) mount();
+				if (root) {
+					var box = root.querySelector('[data-box="clone"]');
+					box.hidden = false;
+					root.querySelector(".rcs-kind").value = kind;
+					var u = root.querySelector('[data-field="url"]');
+					if (u) u.focus();
+					clearInterval(timer);
+				} else if (++tries > 40) {
+					clearInterval(timer);
+				}
+			}, 150);
+		});
+		li.appendChild(btn);
+		return li;
+	}
+
+	/* ---------------- 启动 ---------------- */
+
+	function boot() {
+		// 视图和欢迎页都是 VS Code 自己渲染的，切换/重绘时会把我们的节点带走，所以守着重新挂
+		var obs = new MutationObserver(function () {
+			mount();
+			welcome();
+		});
+		obs.observe(document.body, { childList: true, subtree: true });
+
+		var tries = 0;
+		var timer = setInterval(function () {
+			var done = mount();
+			welcome();
+			if (done && document.querySelector(".rcs-welcome-clone")) clearInterval(timer);
+			else if (++tries > 120) clearInterval(timer);
+		}, 400);
+	}
+
 	if (document.readyState === "loading") {
-		document.addEventListener("DOMContentLoaded", install);
+		document.addEventListener("DOMContentLoaded", boot);
 	} else {
-		install();
+		boot();
 	}
 })();
