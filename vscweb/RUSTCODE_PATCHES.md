@@ -20,8 +20,10 @@
 | 1 | `vscweb/out/vs/workbench/workbench.web.main.internal.js` | 在 `RemoteTerminalBackendContribution` 构造函数中插入一个 `else` 分支（1 处，3 行） | 在没有 `remoteAuthority` 的纯本地场景下也注册 pty 后端 |
 | 2 | `vscweb/out/vs/workbench/workbench.web.main.internal.js` | 在 bundle **末尾**内联 `vscweb/rustcode/rustcode-pty-bridge.js`（约 480 行） | 提供 `RustcodeTerminalBackend` / `RustcodePty`，通过 `/ws/pty` 与 Rust 通信 |
 | 3 | `vscweb/rustcode/rustcode-pty-bridge.js` | 新增文件（补丁源码，不直接被浏览器加载） | 上一条的源码，便于审阅与版本管理 |
+| 4 | `vscweb/index.html` | 在 workbench 启动脚本后追加一行 `<script src="./rustcode/rustcode-vcs.js">` | 挂载「仓库与版本」面板 |
+| 5 | `vscweb/rustcode/rustcode-vcs.js` | 新增文件（约 470 行，独立脚本，不碰 bundle） | 克隆（git/svn）、提交、打标签、推送、初始化仓库 |
 
-`index.html` **未修改**。其中的 `{{WORKBENCH_WEB_CONFIGURATION}}` / `{{WORKBENCH_AUTH_SESSION}}` 占位符由 Rust 在返回 HTML 时替换（见 `src-rs/src/http.rs::render_index`）。
+`index.html` 只追加了第 4 行的一条 `<script>`，其余未动。其中的 `{{WORKBENCH_WEB_CONFIGURATION}}` / `{{WORKBENCH_AUTH_SESSION}}` 占位符由 Rust 在返回 HTML 时替换（见 `src-rs/src/http.rs::render_index`）。
 
 ## 2. 注入点 1：注册本地 pty 后端
 
@@ -82,6 +84,43 @@ rm -rf vscweb && git clone --depth 1 https://github.com/oranedev-boop/code-web-s
 ```
 
 补丁内容以 `/* RUSTCODE-PATCH-BEGIN` 与 `/* RUSTCODE-PATCH-END */` 包裹，可用 `grep -n "RUSTCODE-PATCH" vscweb/out/vs/workbench/workbench.web.main.internal.js` 快速定位。
+
+## 5. 仓库与版本面板（rustcode-vcs.js）
+
+**目标**：让服务起来的那个页面自己能克隆代码、能当 Git 用、能真的生成版本，而不是只停留在文档里。
+
+**为什么不改 bundle**：VS Code 的 bundle 是 28.7 MB 单文件，往里塞业务面板既难维护也难回滚；
+面板做成独立脚本，由 `index.html` 追加一行 `<script>` 挂载，DOM 全部追加在 `body` 末尾。
+
+**为什么不需要新后端接口**：面板复用页面已有的 `/ws/pty`（与终端同一条链路）。
+它自己开一条 WebSocket，建一个 id 为 `rustcode-vcs` 的隐藏 shell 会话，命令在里面真实执行。
+所以后端（Rust/Go）一行都没改，`install.sh`、分发包结构也不受影响。
+
+**执行协议**：每条命令都包成
+
+```sh
+printf "\001B<seq>\001"; ( <cmd> ) 2>&1; printf "\001E<seq>%s\001" "$?"; echo
+```
+
+`\001`（SOH）不会出现在正常命令输出里，因此前后界桩都能精确匹配，退出码由 `$?` 带回。
+会话建立后先跑 `stty -echo` 关掉回显，避免把输入的命令行混进输出；读取后再剥掉 ANSI 转义与控制字符。
+
+**面板能力**
+
+| 动作 | 实际命令 | 说明 |
+| --- | --- | --- |
+| 克隆（Git） | `git clone -- <url> <dir>` | 地址与目录都走单引号转义，不做字符串拼接 |
+| 克隆（SVN） | `svn checkout <url> <dir>` | 先 `command -v svn` 预检，缺客户端直接提示安装方式 |
+| 读取状态 | `git rev-parse` / `git status --porcelain` / `git tag` / `git remote`（`.svn` 走 `svn info`） | 显示分支、HEAD、改动数、版本数、远端 |
+| 提交 | `git add -A && git commit -m <msg>` | 未配置身份时用 `-c user.name/user.email` 兜底 |
+| 打标签 | `git tag -a <name> -m <name>` | 生成带注释的版本，列出最近 5 个版本 |
+| 推送 | `git push --tags` | 需要凭据时会在 120 秒后超时并报错 |
+| 初始化 | `git init -q` | 空目录也能直接当仓库用 |
+
+**边界**：面板只改工作目录里的仓库与版本，不处理凭据保存；推送要凭据时由用户自己决定是否输入。
+工作目录取会话的 `pwd`（即 `terminal.cwd`），面板顶部会显示这个路径。
+
+**回滚**：删掉 `vscweb/rustcode/rustcode-vcs.js`，并移除 `index.html` 里那行 `<script>` 即可，bundle 未受影响。
 
 
 ## 附：非 bundle 的资产替换
