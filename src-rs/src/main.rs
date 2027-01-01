@@ -474,9 +474,17 @@ fn handle_connection(
 
     match http::resolve_static(&root, &path) {
         Some(file) => {
-            let body = fs::read(&file)?;
+            let https = req
+                .header("x-forwarded-proto")
+                .map(|v| v.eq_ignore_ascii_case("https"))
+                .unwrap_or(false);
+            let body = inline_welcome_media(&path, https, fs::read(&file)?);
             let ctype = http::content_type_for(&file);
             extra.push(("Cache-Control".to_string(), "no-cache".to_string()));
+            // webview 的 pre 页要注册作用域为 / 的 service worker，缺这个头注册会被拒 → webview 空白
+            if path.ends_with("/webview/browser/pre/service-worker.js") {
+                extra.push(("Service-Worker-Allowed".to_string(), "/".to_string()));
+            }
             http::write_response(&mut stream, "200 OK", ctype, &body, &extra, head_only)
         }
         None => {
@@ -546,3 +554,75 @@ fn workbench_config_json() -> String {
 fn escape_json(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
+
+/// 欢迎页的主题缩略图在 webview 里写成 `<img src="./dark.png">` 这样的相对路径。
+/// webview 宿主固定在外域（https），相对路径会被拼成宿主 origin + 本地路径，
+/// 于是变成「https 页面取 http://127.0.0.1 的图」，被浏览器混合内容策略拦掉，四张图必然裂。
+/// http 直连时把 img 换成同尺寸的骨架卡（表格，靠 HTML 属性出形，不依赖 CSS 与 URL）；
+/// 走 https 反代（X-Forwarded-Proto: https）时保留原图，缩略图可正常显示。
+fn inline_welcome_media(path: &str, https: bool, body: Vec<u8>) -> Vec<u8> {
+    if https || !path.ends_with("workbench.web.main.internal.js") {
+        return body;
+    }
+    let specs: [(&str, &str, &str); 4] = [
+        ("dark", "#1f1f1f", "#181818"),
+        ("light", "#ffffff", "#f3f3f3"),
+        ("dark-hc", "#000000", "#000000"),
+        ("light-hc", "#ffffff", "#ffffff"),
+    ];
+    let mut out = body;
+    for (name, bg, chrome) in specs {
+        for (w, h) in [(200u32, 150u32), (150u32, 113u32)] {
+            let needle = format!("<img width=\"{}\" src=\"./{}.png\"/>", w, name).into_bytes();
+            if !contains_bytes(&out, &needle) {
+                continue;
+            }
+            out = replace_bytes(&out, &needle, thumb_card(w, h, bg, chrome).as_bytes());
+        }
+    }
+    out
+}
+
+fn thumb_card(w: u32, h: u32, bg: &str, chrome: &str) -> String {
+    format!(
+        concat!(
+            "<table width=\"{w}\" height=\"{h}\" bgcolor=\"{bg}\" border=\"0\" cellpadding=\"0\" ",
+            "cellspacing=\"0\" role=\"img\">",
+            "<tr><td colspan=\"2\" height=\"13\" bgcolor=\"{chrome}\"></td></tr>",
+            "<tr><td colspan=\"2\" height=\"14\"></td></tr>",
+            "<tr><td height=\"6\" width=\"48%\" bgcolor=\"#569cd6\"></td><td></td></tr>",
+            "<tr><td colspan=\"2\" height=\"8\"></td></tr>",
+            "<tr><td height=\"6\" width=\"66%\" bgcolor=\"#3b3b3b\"></td><td></td></tr>",
+            "<tr><td colspan=\"2\" height=\"8\"></td></tr>",
+            "<tr><td height=\"6\" width=\"36%\" bgcolor=\"#4ec9b0\"></td><td></td></tr>",
+            "<tr><td colspan=\"2\" height=\"8\"></td></tr>",
+            "<tr><td height=\"6\" width=\"56%\" bgcolor=\"#3b3b3b\"></td><td></td></tr>",
+            "<tr><td colspan=\"2\"></td></tr></table>"
+        ),
+        w = w,
+        h = h,
+        bg = bg,
+        chrome = chrome
+    )
+}
+
+fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+}
+
+fn replace_bytes(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(hay.len());
+    let mut i = 0usize;
+    while i + needle.len() <= hay.len() {
+        if &hay[i..i + needle.len()] == needle {
+            out.extend_from_slice(with);
+            i += needle.len();
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    out.extend_from_slice(&hay[i..]);
+    out
+}
+
