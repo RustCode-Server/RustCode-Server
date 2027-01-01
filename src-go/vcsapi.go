@@ -48,6 +48,7 @@ func init() {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/vcs/", handleVCS)
+	mux.HandleFunc("/api/run/", handleRun)
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Go.Port+vcsAPIPortOffset)
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 15 * time.Second}
 	go func() {
