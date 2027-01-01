@@ -22,7 +22,7 @@
 	// ISO 639-1 全量（zh / en 用下面的变体代替）
 	var ALL = ('aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr cs cu cv cy ' +
 		'da de dv dz ee el eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ' +
-		'ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv ' +
+		'ia id ie ig ii ik io is it iu jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv ' +
 		'mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt ' +
 		'qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ' +
 		'ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zu').split(' ');
@@ -31,7 +31,7 @@
 	var GROUPS = [
 		{ zh: '中文', en: 'Chinese', codes: ['zh-Hans', 'zh-Hant'] },
 		{ zh: '英语', en: 'English', codes: ['en', 'en-GB'] },
-		{ zh: '东亚与东南亚', en: 'East & Southeast Asia', codes: ['ja', 'ko', 'vi', 'th', 'lo', 'km', 'my', 'id', 'ms', 'tl'] },
+		{ zh: '东亚与东南亚', en: 'East & Southeast Asia', codes: ['ko', 'vi', 'th', 'lo', 'km', 'my', 'id', 'ms', 'tl'] },
 		{ zh: '南亚与中亚', en: 'South & Central Asia', codes: ['hi', 'bn', 'pa', 'gu', 'mr', 'ta', 'te', 'kn', 'ml', 'si', 'ne', 'dz', 'bo', 'ug', 'ky', 'kk', 'uz', 'tk', 'tg'] },
 		{ zh: '西亚与北非', en: 'West Asia & North Africa', codes: ['ar', 'fa', 'he', 'tr', 'az', 'ku', 'hy', 'ka', 'ur', 'sd', 'ps'] },
 		{ zh: '欧洲', en: 'Europe', codes: ['de', 'fr', 'es', 'pt', 'it', 'nl', 'sv', 'da', 'no', 'nb', 'nn', 'fi', 'is', 'pl', 'cs', 'sk', 'hu', 'ro', 'bg', 'hr', 'sr', 'sl', 'bs', 'mk', 'sq', 'el', 'ru', 'uk', 'be', 'lt', 'lv', 'et', 'ga', 'gd', 'cy', 'br', 'eu', 'ca', 'gl', 'mt', 'lb', 'fo', 'rm', 'oc', 'fy', 'gv', 'kw', 'se'] },
@@ -398,16 +398,16 @@
 	function descText() {
 		if (isZhS) {
 			return '作用于 RustCode-Server 自己的界面：源代码管理视图、克隆 / 检出对话框、欢迎页入口和小游戏。' +
-				'语言列表按 ISO 639-1 全量收录（186 项），中文分简体 / 繁体、英文分美式 / 英式。' +
+				'语言列表按 ISO 639-1 全量收录（185 项），中文分简体 / 繁体、英文分美式 / 英式。' +
 				'第三方扩展跟随各自的语言包，编辑器外壳跟随构建时的语言。';
 		}
 		if (isZhT) {
 			return '作用於 RustCode-Server 自己的介面：原始碼管理視圖、克隆 / 檢出對話框、歡迎頁入口和小遊戲。' +
-				'語言列表按 ISO 639-1 全量收錄（186 項），中文分簡體 / 繁體、英文分美式 / 英式。' +
+				'語言列表按 ISO 639-1 全量收錄（185 項），中文分簡體 / 繁體、英文分美式 / 英式。' +
 				'第三方擴展跟隨各自的語言包，編輯器外殼跟隨構建時的語言。';
 		}
 		return 'Applies to the RustCode-Server UI: source control view, clone / checkout dialog, welcome page entries and the mini game. ' +
-			'All ISO 639-1 languages are listed (186 entries), with Simplified / Traditional Chinese and US / UK English as variants. ' +
+			'All ISO 639-1 languages are listed (185 entries), with Simplified / Traditional Chinese and US / UK English as variants. ' +
 			'Third-party extensions keep the language of their own language packs, and the editor shell follows the build.';
 	}
 
