@@ -48,6 +48,8 @@
 		import init from './workbench.js';
 		init();
 	</script>
+	<!-- 界面语言：自研界面默认英文，设置里可切中文（先于下面几个脚本装载） -->
+	<script src="./rustcode/rustcode-i18n.js"></script>
 	<!-- 仓库与版本面板：克隆（git/svn）、提交、打标签、推送，走 /ws/pty 真实执行 -->
 	<script src="./rustcode/rustcode-vcs.js"></script>
 	<!-- 克隆走内置后端（go-git / HTTP-DAV SVN），不依赖本机装没装 git、svn -->
