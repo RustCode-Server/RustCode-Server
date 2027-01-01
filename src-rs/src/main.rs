@@ -420,6 +420,11 @@ fn handle_connection(
         );
     }
 
+    // 内置版本控制后端：/api/vcs/* 转发到 Go 侧的 API 端口（go.port + 1）
+    if path.starts_with("/api/vcs/") {
+        return vcs_proxy(&mut stream, &req, &cfg);
+    }
+
     // 静态资源
     let root = PathBuf::from(&cfg.static_root);
     if !root.is_dir() {
@@ -499,6 +504,49 @@ fn handle_connection(
             )
         }
     }
+}
+
+
+/// 把 /api/vcs/* 原样转给 Go 的内置版本控制后端，再把响应直通回浏览器。
+fn vcs_proxy(stream: &mut TcpStream, req: &http::Request, cfg: &Config) -> std::io::Result<()> {
+    let addr = format!("{}:{}", cfg.go_host, cfg.go_port + 1);
+    let mut up = match TcpStream::connect(&addr) {
+        Ok(c) => c,
+        Err(e) => {
+            let body = http::error_page(&format!(
+                "内置版本控制后端没有响应（{}）：{}。请确认 rustcode-go 是新版本并且正在运行。",
+                addr, e
+            ));
+            return http::write_response(
+                stream,
+                "502 Bad Gateway",
+                "text/html; charset=utf-8",
+                body.as_bytes(),
+                &[],
+                false,
+            );
+        }
+    };
+    up.set_read_timeout(Some(Duration::from_secs(900)))?;
+    up.set_write_timeout(Some(Duration::from_secs(900)))?;
+    let mut head = String::new();
+    head.push_str("GET ");
+    head.push_str(&req.target);
+    head.push_str(" HTTP/1.1\r\nHost: ");
+    head.push_str(&addr);
+    head.push_str("\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+    up.write_all(head.as_bytes())?;
+    up.flush()?;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = up.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        stream.write_all(&buf[..n])?;
+        stream.flush()?;
+    }
+    Ok(())
 }
 
 fn is_authorized(req: &http::Request, token: Option<&String>) -> bool {
