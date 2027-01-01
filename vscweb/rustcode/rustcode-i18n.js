@@ -1,27 +1,64 @@
 /*
  * RustCode-Server :: rustcode-i18n.js
  *
- * 界面语言：本机自研界面默认英文，设置里可切中文。
+ * 界面语言。默认英文；设置页顶部切换，覆盖世界上所有 ISO 639-1 语言：
+ * 中文分简体 / 繁体，英文分美式 / 英式，其余按地区分组，列表可搜索。
  *
- * 做法：这套界面（源代码管理面板、克隆/检出、欢迎页入口、彩蛋小游戏）的中文文案
- * 都是写在 js 里的，默认英文时在运行时按映射表换成英文；选中文就原样显示。
- * 这样不用给每个文件做两套字符串，也不会漏掉动态拼出来的句子。
+ * 译文范围说清楚：本文件自带 简体中文（原文）、繁体中文（运行时简繁转换）、
+ * English 三套文案；其他语言目前只进选项、只显示该语言自己的名字，
+ * 界面文案回退英文，设置里会直接标出来，不假装已经翻译。
  *
- * 说明：VS Code 原版 shell（菜单、设置页本体的字段名）用的是构建时的 nls，
- * 第三方扩展的文案由各扩展自己的语言包决定 —— 那个层面 web 版没有可用的语言包，
- * 本开关只作用于本机自研界面，这两层不会互相影响。
+ * 本开关只作用于本项目自研界面（源代码管理视图、克隆/检出对话框、欢迎页入口、
+ * 彩蛋小游戏）；VS Code 原版 shell 与第三方扩展跟随各自的语言包，不受影响。
  */
 (function () {
 	'use strict';
 	if (window.RCSLang) return;
 
 	var KEY = 'rcs.lang';
-	var lang = 'en';
-	try {
-		lang = localStorage.getItem(KEY) === 'zh' ? 'zh' : 'en';
-	} catch (e) {
-		lang = 'en';
+	var SUPPORTED = { 'zh-Hans': 1, 'zh-Hant': 1, 'en': 1, 'en-GB': 1 };
+
+	/* -------- 语言清单 -------- */
+	// ISO 639-1 全量（zh / en 用下面的变体代替）
+	var ALL = ('aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr cs cu cv cy ' +
+		'da de dv dz ee el eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ' +
+		'ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv ' +
+		'mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt ' +
+		'qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ' +
+		'ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zu').split(' ');
+
+	// 分组：codes 里没有的自动落到「其他」
+	var GROUPS = [
+		{ zh: '中文', en: 'Chinese', codes: ['zh-Hans', 'zh-Hant'] },
+		{ zh: '英语', en: 'English', codes: ['en', 'en-GB'] },
+		{ zh: '东亚与东南亚', en: 'East & Southeast Asia', codes: ['ja', 'ko', 'vi', 'th', 'lo', 'km', 'my', 'id', 'ms', 'tl'] },
+		{ zh: '南亚与中亚', en: 'South & Central Asia', codes: ['hi', 'bn', 'pa', 'gu', 'mr', 'ta', 'te', 'kn', 'ml', 'si', 'ne', 'dz', 'bo', 'ug', 'ky', 'kk', 'uz', 'tk', 'tg'] },
+		{ zh: '西亚与北非', en: 'West Asia & North Africa', codes: ['ar', 'fa', 'he', 'tr', 'az', 'ku', 'hy', 'ka', 'ur', 'sd', 'ps'] },
+		{ zh: '欧洲', en: 'Europe', codes: ['de', 'fr', 'es', 'pt', 'it', 'nl', 'sv', 'da', 'no', 'nb', 'nn', 'fi', 'is', 'pl', 'cs', 'sk', 'hu', 'ro', 'bg', 'hr', 'sr', 'sl', 'bs', 'mk', 'sq', 'el', 'ru', 'uk', 'be', 'lt', 'lv', 'et', 'ga', 'gd', 'cy', 'br', 'eu', 'ca', 'gl', 'mt', 'lb', 'fo', 'rm', 'oc', 'fy', 'gv', 'kw', 'se'] },
+		{ zh: '撒哈拉以南非洲', en: 'Sub-Saharan Africa', codes: ['sw', 'am', 'ti', 'om', 'so', 'ha', 'yo', 'ig', 'zu', 'xh', 'af', 'rw', 'rn', 'lg', 'ln', 'kg', 'lu', 'ny', 'sn', 'st', 'tn', 'ts', 'ss', 'nr', 've', 'tw', 'ak', 'ee', 'wo', 'ff', 'mg', 'sg'] },
+		{ zh: '美洲', en: 'Americas', codes: ['qu', 'ay', 'gn', 'ht'] },
+		{ zh: '大洋洲', en: 'Oceania', codes: ['mi', 'mh', 'na', 'to', 'fj', 'sm', 'ty', 'bi', 'ki'] },
+	];
+
+	function norm(code) {
+		if (!code) return 'en';
+		if (code === 'zh' || code === 'zh-Hans' || code === 'zh-CN' || code === 'zh-SG') return 'zh-Hans';
+		if (code === 'zh-Hant' || code === 'zh-TW' || code === 'zh-HK' || code === 'zh-MO') return 'zh-Hant';
+		if (code === 'en' || code === 'en-US') return 'en';
+		if (code === 'en-GB') return 'en-GB';
+		return code;
 	}
+
+	var code = 'en';
+	try {
+		code = norm(localStorage.getItem(KEY));
+	} catch (e) {
+		code = 'en';
+	}
+
+	var isZhS = code === 'zh-Hans';
+	var isZhT = code === 'zh-Hant';
+	var isEnglish = code === 'en' || code === 'en-GB';
 
 	/* -------- 中文 → 英文：长句在前，短词在后，按顺序逐条替换 -------- */
 	var RULES = [
@@ -106,6 +143,8 @@
 		['没有版本库', 'No repository'],
 		['未配置远端', 'no remote'],
 		['（没有输出）', '(no output)'],
+		['后端返回不是 JSON（HTTP ', 'Backend returned non-JSON (HTTP '],
+		['未知原因', 'unknown error'],
 		// 彩蛋
 		['俄罗斯方块', 'Tetris'],
 		['退出（Esc）', 'Exit (Esc)'],
@@ -131,11 +170,56 @@
 		['更新', 'Update'],
 		['克隆', 'Clone'],
 		['检出', 'Checkout'],
+		['完成', 'Done'],
+		// 全角括号兜底：动态拼出来的括号（如 HTTP 状态码）最后收尾
+		['（', '('],
+		['）', ')'],
 	];
 
 	var LEVEL = /(\d+)\s*级/g;
 
-	function tr(text) {
+	/* -------- 简体 → 繁体：整词先处理，再走单字表 -------- */
+	var HANT_WORDS = [
+		['复制', '複製'],
+		['控制', '控制'],
+		['台前', '台前'],
+	];
+	var HANT = {
+		'个': '個', '从': '從', '仓': '倉', '会': '會', '关': '關', '内': '內', '写': '寫', '凭': '憑',
+		'创': '創', '务': '務', '动': '動', '号': '號', '后': '後', '启': '啟', '图': '圖', '块': '塊',
+		'处': '處', '复': '復', '实': '實', '带': '帶', '库': '庫', '录': '錄', '径': '徑', '态': '態',
+		'执': '執', '报': '報', '换': '換', '据': '據', '数': '數', '无': '無', '旧': '舊', '时': '時',
+		'暂': '暫', '机': '機', '来': '來', '标': '標', '检': '檢', '没': '沒', '点': '點', '状': '狀',
+		'盘': '盤', '签': '籤', '终': '終', '绪': '緒', '编': '編', '罗': '羅', '装': '裝', '触': '觸',
+		'试': '試', '话': '話', '该': '該', '说': '說', '请': '請', '读': '讀', '调': '調', '败': '敗',
+		'赖': '賴', '转': '轉', '载': '載', '辑': '輯', '输': '輸', '过': '過', '还': '還', '这': '這',
+		'进': '進', '远': '遠', '连': '連', '里': '裡', '钮': '鈕', '错': '錯', '键': '鍵', '闭': '閉',
+		'页': '頁', '顶': '頂', '门': '門', '问': '問', '题': '題', '击': '擊', '误': '誤', '级': '級',
+		'见': '見', '义': '義', '为': '為', '与': '與', '两': '兩', '单': '單', '双': '雙', '显': '顯',
+		'简': '簡', '体': '體', '设': '設', '项': '項', '认': '認', '确': '確', '员': '員', '让': '讓',
+		'边': '邊', '经': '經', '给': '給', '对': '對', '队': '隊', '应': '應', '当': '當', '总': '總',
+		'术': '術', '类': '類', '样': '樣', '别': '別', '档': '檔', '书': '書', '长': '長', '顺': '順',
+		'变': '變', '齐': '齊', '难': '難', '离': '離', '满': '滿', '络': '絡', '约': '約', '组': '組',
+		'织': '織', '线': '線', '细': '細', '结': '結', '统': '統', '续': '續', '缩': '縮', '听': '聽',
+		'吗': '嗎', '挂': '掛', '归': '歸', '汇': '匯', '码': '碼', '场': '場', '厂': '廠', '广': '廣',
+		'爱': '愛', '买': '買', '卖': '賣', '车': '車', '东': '東', '马': '馬', '鸟': '鳥', '鱼': '魚',
+	};
+
+	function hant(text) {
+		var out = text;
+		for (var i = 0; i < HANT_WORDS.length; i++) {
+			if (out.indexOf(HANT_WORDS[i][0]) >= 0) out = out.split(HANT_WORDS[i][0]).join(HANT_WORDS[i][1]);
+		}
+		if (!/[\u4e00-\u9fa5]/.test(out)) return out;
+		var chars = out.split('');
+		for (var j = 0; j < chars.length; j++) {
+			var m = HANT[chars[j]];
+			if (m) chars[j] = m;
+		}
+		return chars.join('');
+	}
+
+	function trEn(text) {
 		if (!text || !/[\u4e00-\u9fa5]/.test(text)) return text;
 		var out = text;
 		for (var i = 0; i < RULES.length; i++) {
@@ -146,6 +230,14 @@
 		}
 		out = out.replace(LEVEL, 'Lv $1');
 		return out;
+	}
+
+	// 当前语言下的文本转换：简体原样，繁体转繁，其余走英文
+	function tr(text) {
+		if (!text) return text;
+		if (isZhS) return text;
+		if (isZhT) return hant(text);
+		return trEn(text);
 	}
 
 	function trAttr(node) {
@@ -164,7 +256,7 @@
 		if (!node) return;
 		if (node.nodeType === 3) {
 			var parent = node.parentNode;
-			if (parent && !SKIP[parent.nodeName]) {
+			if (parent && !SKIP[parent.nodeName] && parent.className !== 'rcs-lang-section') {
 				var t = tr(node.nodeValue);
 				if (t !== node.nodeValue) node.nodeValue = t;
 			}
@@ -176,6 +268,7 @@
 			if (node.nodeName === 'TEXTAREA' || node.nodeName === 'INPUT') trAttr(node);
 			return;
 		}
+		if (node.classList && node.classList.contains('rcs-lang-section')) return;
 		// 用户的代码、终端输出、diff 视图不碰，免得把文件内容改了
 		if (node.classList && (node.classList.contains('monaco-editor') || node.classList.contains('view-lines') ||
 			node.classList.contains('terminal') || node.classList.contains('xterm'))) {
@@ -185,18 +278,150 @@
 		for (var c = node.firstChild; c; c = c.nextSibling) walk(c);
 	}
 
+	/* -------- 语言名 -------- */
+	var dnZh = null;
+	var dnSelf = null;
+	try {
+		dnZh = new Intl.DisplayNames(['zh-Hans'], { type: 'language' });
+	} catch (e) {
+		dnZh = null;
+	}
+
+	function zhName(c) {
+		if (c === 'zh-Hans') return '简体中文';
+		if (c === 'zh-Hant') return '繁體中文';
+		if (c === 'en') return '英语（美式）';
+		if (c === 'en-GB') return '英语（英式）';
+		if (!dnZh) return c;
+		try {
+			return dnZh.of(c) || c;
+		} catch (e) {
+			return c;
+		}
+	}
+
+	function nativeName(c) {
+		if (c === 'zh-Hans') return '简体中文';
+		if (c === 'zh-Hant') return '繁體中文';
+		if (c === 'en') return 'English (US)';
+		if (c === 'en-GB') return 'English (UK)';
+		try {
+			var dn = new Intl.DisplayNames([c], { type: 'language' });
+			return dn.of(c) || c;
+		} catch (e) {
+			return c;
+		}
+	}
+
+	function optionText(c) {
+		var native = nativeName(c);
+		var zh = zhName(c);
+		if (!zh || zh === native) return native;
+		return native + ' · ' + zh;
+	}
+
 	/* -------- 设置里的语言开关 -------- */
 	var CSS = [
-		'.rcs-lang-section{padding:8px 20px 14px;border-bottom:1px solid var(--vscode-settings-headerBorder,rgba(128,128,128,.25));display:flex;align-items:flex-start;gap:18px;}',
+		'.rcs-lang-section{padding:8px 20px 14px;border-bottom:1px solid var(--vscode-settings-headerBorder,rgba(128,128,128,.25));display:flex;align-items:flex-start;gap:18px;font-size:13px;}',
 		'.rcs-lang-left{flex:1 1 auto;min-width:0;}',
+		'.rcs-lang-right{flex:none;display:flex;flex-direction:column;gap:6px;width:250px;}',
 		'.rcs-lang-title{font-size:13px;font-weight:600;color:var(--vscode-foreground);}',
 		'.rcs-lang-tag{margin-left:8px;font-size:10px;padding:1px 5px;border-radius:2px;',
 		'background:var(--vscode-badge-background);color:var(--vscode-badge-foreground);vertical-align:2px;}',
 		'.rcs-lang-desc{font-size:12px;line-height:1.5;opacity:.8;margin-top:4px;color:var(--vscode-descriptionForeground);}',
-		'.rcs-lang-select{background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);',
-		'border:1px solid var(--vscode-dropdown-border,transparent);border-radius:2px;padding:3px 6px;font-size:12px;outline:none;min-width:120px;}',
+		'.rcs-lang-note{font-size:12px;line-height:1.5;margin-top:4px;color:var(--vscode-descriptionForeground);}',
+		'.rcs-lang-note.warn{color:var(--vscode-editorWarning-foreground,#cca700);}',
+		'.rcs-lang-search{width:100%;height:24px;padding:0 6px;border-radius:2px;font-size:12px;outline:none;',
+		'border:1px solid var(--vscode-input-border,var(--vscode-input-background));',
+		'background:var(--vscode-input-background);color:var(--vscode-input-foreground);}',
+		'.rcs-lang-search:focus{border-color:var(--vscode-focusBorder);}',
+		'.rcs-lang-select{width:100%;height:26px;padding:0 4px;border-radius:2px;font-size:12px;outline:none;',
+		'background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);',
+		'border:1px solid var(--vscode-dropdown-border,transparent);}',
 		'.rcs-lang-select:focus{border-color:var(--vscode-focusBorder);}',
 	].join('\n');
+
+	function fillSelect(sel, filter) {
+		var q = (filter || '').trim().toLowerCase();
+		var current = code;
+		sel.innerHTML = '';
+		var groups = GROUPS.map(function (g) {
+			return { label: g.zh + ' · ' + g.en, codes: g.codes.slice() };
+		});
+		var rest = [];
+		for (var a = 0; a < ALL.length; a++) {
+			if (!isGrouped(ALL[a])) rest.push(ALL[a]);
+		}
+		if (rest.length) groups.push({ label: '其他 · Other', codes: rest });
+
+		var total = 0;
+		for (var gi = 0; gi < groups.length; gi++) {
+			var items = [];
+			for (var ci = 0; ci < groups[gi].codes.length; ci++) {
+				var c = groups[gi].codes[ci];
+				var text = optionText(c);
+				if (q && text.toLowerCase().indexOf(q) < 0 && c.toLowerCase().indexOf(q) < 0) continue;
+				items.push([c, text]);
+			}
+			if (!items.length) continue;
+			items.sort(function (x, y) {
+				return x[1].localeCompare(y[1]);
+			});
+			var og = document.createElement('optgroup');
+			og.label = groups[gi].label;
+			for (var it = 0; it < items.length; it++) {
+				var op = document.createElement('option');
+				op.value = items[it][0];
+				op.textContent = items[it][1];
+				if (items[it][0] === current) op.selected = true;
+				og.appendChild(op);
+				total++;
+			}
+			sel.appendChild(og);
+		}
+		if (!total) {
+			var none = document.createElement('option');
+			none.value = '';
+			none.textContent = 'No match';
+			sel.appendChild(none);
+		}
+		sel.value = current;
+	}
+
+	function isGrouped(c) {
+		for (var i = 0; i < GROUPS.length; i++) {
+			if (GROUPS[i].codes.indexOf(c) >= 0) return true;
+		}
+		return false;
+	}
+
+	function descText() {
+		if (isZhS) {
+			return '作用于 RustCode-Server 自己的界面：源代码管理视图、克隆 / 检出对话框、欢迎页入口和小游戏。' +
+				'语言列表按 ISO 639-1 全量收录（186 项），中文分简体 / 繁体、英文分美式 / 英式。' +
+				'第三方扩展跟随各自的语言包，编辑器外壳跟随构建时的语言。';
+		}
+		if (isZhT) {
+			return '作用於 RustCode-Server 自己的介面：原始碼管理視圖、克隆 / 檢出對話框、歡迎頁入口和小遊戲。' +
+				'語言列表按 ISO 639-1 全量收錄（186 項），中文分簡體 / 繁體、英文分美式 / 英式。' +
+				'第三方擴展跟隨各自的語言包，編輯器外殼跟隨構建時的語言。';
+		}
+		return 'Applies to the RustCode-Server UI: source control view, clone / checkout dialog, welcome page entries and the mini game. ' +
+			'All ISO 639-1 languages are listed (186 entries), with Simplified / Traditional Chinese and US / UK English as variants. ' +
+			'Third-party extensions keep the language of their own language packs, and the editor shell follows the build.';
+	}
+
+	function noteText() {
+		if (SUPPORTED[code]) {
+			if (isZhT) return '繁體中文：介面文案由簡體即時轉換，個別詞以繁體用語為準。';
+			if (isZhS) return '简体中文：界面文案即原文。';
+			if (code === 'en-GB') return 'English (UK): this project’s own strings have no US/UK spelling differences, so the text matches English (US).';
+			return 'English (US): default language of this interface.';
+		}
+		var n = optionText(code);
+		if (isZhS || isZhT) return '已选「' + n + '」：该语言暂无译文，界面暂时按英文显示。';
+		return 'No translation for ' + n + ' yet — this UI falls back to English until it is translated.';
+	}
 
 	function injectSettings() {
 		var body = document.querySelector('.settings-editor .settings-body') || document.querySelector('.settings-body');
@@ -209,28 +434,30 @@
 			document.head.appendChild(st);
 		}
 
-		var desc = lang === 'zh'
-			? '作用于 RustCode-Server 自己的界面：源代码管理视图、克隆 / 检出对话框、欢迎页入口和小游戏。' +
-			  '第三方扩展跟随各自的语言包，编辑器外壳跟随构建时的语言。'
-			: 'Applies to the RustCode-Server UI: source control view, clone / checkout dialog, welcome page entries and the mini game. ' +
-			  'Third-party extensions keep the language of their own language packs, and the editor shell follows the build.';
-
 		var box = document.createElement('div');
 		box.className = 'rcs-lang-section';
+		var title = isZhS ? '界面语言' : isZhT ? '介面語言' : 'Interface Language';
+		var searchPh = isZhS ? '搜索语言…' : isZhT ? '搜尋語言…' : 'Search language…';
 		box.innerHTML =
 			'<div class="rcs-lang-left">' +
-			'  <div class="rcs-lang-title">Interface Language<span class="rcs-lang-tag">RustCode</span></div>' +
-			'  <div class="rcs-lang-desc">' + desc + '</div>' +
+			'  <div class="rcs-lang-title">' + title + '<span class="rcs-lang-tag">RustCode</span></div>' +
+			'  <div class="rcs-lang-desc">' + descText() + '</div>' +
+			'  <div class="rcs-lang-note' + (SUPPORTED[code] ? '' : ' warn') + '">' + noteText() + '</div>' +
 			'</div>' +
-			'<select class="rcs-lang-select" aria-label="Interface Language">' +
-			'  <option value="en">English</option>' +
-			'  <option value="zh">中文（简体）</option>' +
-			'</select>';
+			'<div class="rcs-lang-right">' +
+			'  <input class="rcs-lang-search" spellcheck="false" placeholder="' + searchPh + '">' +
+			'  <select class="rcs-lang-select" aria-label="' + title + '"></select>' +
+			'</div>';
 		body.insertBefore(box, body.firstChild);
 
 		var sel = box.querySelector('select');
-		sel.value = lang;
+		var search = box.querySelector('input');
+		fillSelect(sel, '');
+		search.addEventListener('input', function () {
+			fillSelect(sel, search.value);
+		});
 		sel.addEventListener('change', function () {
+			if (!sel.value) return;
 			try { localStorage.setItem(KEY, sel.value); } catch (e) { /* 隐私模式 */ }
 			location.reload();
 		});
@@ -248,7 +475,7 @@
 	}
 
 	function schedule(node) {
-		if (lang !== 'en') return;
+		if (isZhS) return;
 		if (!pending) pending = [];
 		pending.push(node || document.body);
 		if (!scheduled) {
@@ -259,17 +486,19 @@
 
 	window.RCSLang = {
 		get lang() {
-			return lang;
+			return code;
 		},
-		en: lang === 'en',
-		zh: lang === 'zh',
+		en: isEnglish,
+		zh: isZhS,
+		hant: isZhT,
+		fallback: !SUPPORTED[code],
 		set: function (value) {
-			try { localStorage.setItem(KEY, value === 'zh' ? 'zh' : 'en'); } catch (e) { /* 隐私模式 */ }
+			try { localStorage.setItem(KEY, norm(value)); } catch (e) { /* 隐私模式 */ }
 			location.reload();
 		},
 		translate: tr,
 		refresh: function () {
-			if (lang === 'en') {
+			if (!isZhS) {
 				pending = null;
 				walk(document.body);
 			}
@@ -278,11 +507,11 @@
 	};
 
 	function boot() {
-		if (lang === 'en') walk(document.body);
+		if (!isZhS) walk(document.body);
 		injectSettings();
 
 		var mo = new MutationObserver(function (records) {
-			if (lang === 'en') {
+			if (!isZhS) {
 				for (var i = 0; i < records.length; i++) {
 					var r = records[i];
 					if (r.type === 'childList') {
