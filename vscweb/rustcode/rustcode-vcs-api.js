@@ -16,13 +16,24 @@
 		return el && el.closest ? el.closest('[data-box="clone"]') : null;
 	}
 
-	// 原面板那句话还写着「在本机执行 git clone / svn checkout」，现在根本不是本机命令，改成真实说法
-	var HINT_TEXT = '由内置引擎直接克隆（go-git / HTTP-DAV），不依赖本机装没装 git、svn。';
+	// 原面板那句话还写着「在本机执行 git clone / svn checkout」，现在根本不是本机命令，改成真实说法。
+	// 三种文案跟界面语言走：简体中文原文、繁体中文、英文（其他语言先回退英文）。
+	var HINT_TEXT = {
+		zh: '由内置引擎直接克隆（go-git / HTTP-DAV），不依赖本机装没装 git、svn。',
+		hant: '由內置引擎直接克隆（go-git / HTTP-DAV），不依賴本機裝沒裝 git、svn。',
+		en: 'Clones with the built-in engine (go-git / HTTP-DAV). No local git or svn needed.'
+	};
+	function hintText() {
+		var L = window.RCSLang;
+		if (L && L.hant) return HINT_TEXT.hant;
+		if (L && L.zh) return HINT_TEXT.zh;
+		return HINT_TEXT.en;
+	}
 	function fixHint() {
 		var rows = document.querySelectorAll('[data-box="clone"] .rcs-hint');
 		for (var i = 0; i < rows.length; i++) {
 			var t = rows[i].textContent || '';
-			if (t.indexOf('在本机执行') >= 0) rows[i].textContent = HINT_TEXT;
+			if (t.indexOf('在本机执行') >= 0 || t.indexOf('在本機執行') >= 0) rows[i].textContent = hintText();
 		}
 	}
 	document.addEventListener('DOMContentLoaded', function () {
