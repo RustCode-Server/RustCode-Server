@@ -755,8 +755,8 @@
 			'.rcs-run-lang{display:none}',
 			'.rcs-run-file{max-width:30%}',
 			'.rcs-run-head,.rcs-pick-head{height:34px;gap:4px}',
-			'.rcs-run-keys{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:6px}',
-			'.rcs-run-key{flex:0 0 auto;min-width:54px;height:34px}',
+			'.rcs-run-keys{flex-wrap:nowrap;gap:4px;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:6px 4px}',
+			'.rcs-run-key{flex:0 0 auto;min-width:42px;height:34px;padding:0 6px;font-size:11px}',
 			'.rcs-run-out{font-size:12px;padding:6px 8px}',
 			'}'
 		].join('');
