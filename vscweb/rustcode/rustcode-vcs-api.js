@@ -16,6 +16,23 @@
 		return el && el.closest ? el.closest('[data-box="clone"]') : null;
 	}
 
+	// 原面板那句话还写着「在本机执行 git clone / svn checkout」，现在根本不是本机命令，改成真实说法
+	var HINT_TEXT = '由内置引擎直接克隆（go-git / HTTP-DAV），不依赖本机装没装 git、svn。';
+	function fixHint() {
+		var rows = document.querySelectorAll('[data-box="clone"] .rcs-hint');
+		for (var i = 0; i < rows.length; i++) {
+			var t = rows[i].textContent || '';
+			if (t.indexOf('在本机执行') >= 0) rows[i].textContent = HINT_TEXT;
+		}
+	}
+	document.addEventListener('DOMContentLoaded', function () {
+		var n = 0;
+		var timer = setInterval(function () {
+			fixHint();
+			if (++n > 40) clearInterval(timer);
+		}, 500);
+	});
+
 	function setStatus(panel, text, isError) {
 		if (!panel) return;
 		var hint = panel.querySelector('.rcs-hint');
@@ -41,6 +58,7 @@
 	}
 
 	document.addEventListener('click', function (ev) {
+		fixHint();
 		var btn = ev.target && ev.target.closest ? ev.target.closest('[data-act="clone"]') : null;
 		if (!btn) return;
 		var panel = clonePanel(btn);
@@ -78,11 +96,13 @@
 				return;
 			}
 			var line = res.message || '完成';
-			// 刷新后让版本面板直接落到刚克隆/检出的目录，而不是原来那个
-			try {
-				if (res.dir) localStorage.setItem('rcs.repo', res.dir);
-			} catch (e) { /* 隐私模式下写不了就算了 */ }
-			setStatus(panel, line + '，正在刷新…', false);
+			if (res.dir) {
+				try {
+					// 记一下，刷新后提示去哪儿找这份代码（面板本身仍按终端目录显示仓库）
+					localStorage.setItem('rcs.lastClone', res.dir);
+				} catch (e) { /* 隐私模式下写不了就算了 */ }
+			}
+			setStatus(panel, line + '。刷新后点右上角切换图标即可进入该目录，正在刷新…', false);
 			setTimeout(function () { location.reload(); }, 1200);
 		}).catch(function (err) {
 			btn.disabled = false;
