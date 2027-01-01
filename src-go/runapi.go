@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,33 @@ const (
 	guiW            = 1280
 	guiH            = 800
 )
+
+// tt 三语文案：zh 简体、hant 繁体，其余一律英文。
+func tt(lang, en, zh, hant string) string {
+	switch lang {
+	case "zh", "zh-Hans":
+		return zh
+	case "hant", "zh-Hant":
+		return hant
+	}
+	return en
+}
+
+// runLangOf 取前端传来的界面语言（en / zh / hant）。
+func runLangOf(r *http.Request) string {
+	switch q(r, "lang") {
+	case "zh", "zh-Hans":
+		return "zh"
+	case "hant", "zh-Hant":
+		return "hant"
+	}
+	return "en"
+}
+
+// rm 在 handler 里直接取三语文案。
+func rm(r *http.Request, en, zh, hant string) string {
+	return tt(runLangOf(r), en, zh, hant)
+}
 
 /* ------------------------------ 语言表 ------------------------------ */
 
@@ -105,6 +133,7 @@ type runSession struct {
 	File    string
 	Lang    string
 	Mode    string // term | gui
+	UI      string // 界面语言：en / zh / hant
 	Phase   string // building | running | done | failed | stopped
 	Code    int
 	Dropped bool
@@ -221,9 +250,9 @@ func runRoot() string {
 	return wd
 }
 
-func absUnder(root, p string) (string, error) {
+func absUnder(root, p, lang string) (string, error) {
 	if p == "" {
-		return "", fmt.Errorf("缺少文件参数")
+		return "", errors.New(tt(lang, "No file given", "缺少文件参数", "缺少檔案參數"))
 	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(root, p)
@@ -233,7 +262,7 @@ func absUnder(root, p string) (string, error) {
 	if p != root && !strings.HasPrefix(p, root+string(os.PathSeparator)) {
 		// 允许 /tmp 下的临时文件
 		if !strings.HasPrefix(p, "/tmp/") {
-			return "", fmt.Errorf("路径不在工作区内：%s", p)
+			return "", errors.New(tt(lang, "Path is outside the workspace: ", "路径不在工作区内：", "路徑不在工作區內：") + p)
 		}
 	}
 	return p, nil
@@ -385,10 +414,10 @@ func releaseDisplay(d string) {
 }
 
 // startXvfb 起一个虚拟屏幕，返回 display 名。
-func startXvfb(width, height int) (string, *exec.Cmd, error) {
+func startXvfb(width, height int, lang string) (string, *exec.Cmd, error) {
 	bin := whichTool([]string{"Xvfb", "Xvfb-run"})
 	if bin == "" || filepath.Base(bin) != "Xvfb" {
-		return "", nil, fmt.Errorf("没有找到 Xvfb，图形程序需要先装上 Xvfb")
+		return "", nil, errors.New(tt(lang, "Xvfb not found — GUI programs need Xvfb installed", "没有找到 Xvfb，图形程序需要先装上 Xvfb", "沒找到 Xvfb，圖形程式需要先裝上 Xvfb"))
 	}
 	disp := pickDisplay()
 	cmd := exec.Command(bin, disp, "-screen", "0", fmt.Sprintf("%dx%dx24", width, height), "-nolisten", "tcp", "-terminate")
@@ -396,7 +425,7 @@ func startXvfb(width, height int) (string, *exec.Cmd, error) {
 	cmd.Stderr = &errb
 	if err := startDetached(cmd); err != nil {
 		releaseDisplay(disp)
-		return "", nil, fmt.Errorf("启动 Xvfb 失败: %v", err)
+		return "", nil, fmt.Errorf("%s", tt(lang, "Failed to start Xvfb: ", "启动 Xvfb 失败：", "啟動 Xvfb 失敗：")+err.Error())
 	}
 	// 等 socket 出现
 	sock := fmt.Sprintf("/tmp/.X11-unix/X%s", strings.TrimPrefix(disp, ":"))
@@ -408,7 +437,7 @@ func startXvfb(width, height int) (string, *exec.Cmd, error) {
 	}
 	_ = cmd.Process.Kill()
 	releaseDisplay(disp)
-	return "", nil, fmt.Errorf("Xvfb 没能起来%s", strings.TrimSpace(errb.String()))
+	return "", nil, fmt.Errorf("%s", tt(lang, "Xvfb did not come up ", "Xvfb 没能起来 ", "Xvfb 沒能起來 ")+strings.TrimSpace(errb.String()))
 }
 
 func stopXvfb(cmd *exec.Cmd, disp string) {
@@ -445,28 +474,28 @@ func joinCmds(list []string, s *runSession, bin, tmpDir, dir, base string) strin
 	return strings.Join(filled, " && ")
 }
 
-func startRun(file, mode string) (*runSession, error) {
+func startRun(file, mode, ui string) (*runSession, error) {
 	root := runRoot()
-	abs, err := absUnder(root, file)
+	abs, err := absUnder(root, file, ui)
 	if err != nil {
 		return nil, err
 	}
 	st, err := os.Stat(abs)
 	if err != nil {
-		return nil, fmt.Errorf("文件不存在：%s", abs)
+		return nil, errors.New(tt(ui, "File not found: ", "文件不存在：", "檔案不存在：") + abs)
 	}
 	if st.IsDir() {
-		return nil, fmt.Errorf("这是一个目录，不能运行")
+		return nil, errors.New(tt(ui, "That is a directory, not a file", "这是一个目录，不能运行", "這是一個目錄，不能執行"))
 	}
 	lang := findLang(abs)
 	if lang == nil {
-		return nil, fmt.Errorf("认不出这种文件类型（%s）", filepath.Ext(abs))
+		return nil, errors.New(tt(ui, "Unknown file type (", "认不出这种文件类型（", "認不出這種檔案類型（")+filepath.Ext(abs)+"）")
 	}
 	if len(lang.Need) > 0 && whichTool(lang.Need) == "" {
-		return nil, fmt.Errorf("%s 需要的工具不在本机：%s", lang.Name, strings.Join(lang.Need, " / "))
+		return nil, errors.New(tt(ui, lang.Name+" needs a tool that is not installed here: ", lang.Name+" 需要的工具不在本机：", lang.Name+" 需要的工具不在本機：")+strings.Join(lang.Need, " / "))
 	}
 	if mode == "gui" && whichTool([]string{"Xvfb"}) == "" {
-		return nil, fmt.Errorf("图形运行需要本机装 Xvfb")
+		return nil, errors.New(tt(ui, "GUI mode needs Xvfb installed", "图形运行需要本机装 Xvfb", "圖形執行需要本機裝 Xvfb"))
 	}
 
 	id := newRunID()
@@ -478,7 +507,7 @@ func startRun(file, mode string) (*runSession, error) {
 	bin := filepath.Join(tmpDir, base)
 	dir := filepath.Dir(abs)
 
-	s := &runSession{ID: id, File: abs, Lang: lang.Name, Mode: mode, Phase: "building", stop: make(chan struct{})}
+	s := &runSession{ID: id, File: abs, Lang: lang.Name, Mode: mode, UI: ui, Phase: "building", stop: make(chan struct{})}
 	runsMu.Lock()
 	runs[id] = s
 	runsMu.Unlock()
@@ -486,7 +515,7 @@ func startRun(file, mode string) (*runSession, error) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				s.writeOut([]byte(fmt.Sprintf("\r\n[运行器异常] %v\r\n", r)))
+				s.writeOut([]byte("\r\n" + tt(s.UI, "[runner crashed] ", "[运行器异常] ", "[執行器異常] ") + fmt.Sprint(r) + "\r\n"))
 				s.setPhase("failed", -1)
 			}
 		}()
@@ -496,7 +525,7 @@ func startRun(file, mode string) (*runSession, error) {
 
 		// 图形模式：先起虚拟屏
 		if mode == "gui" {
-			disp, xcmd, err := startXvfb(guiW, guiH)
+			disp, xcmd, err := startXvfb(guiW, guiH, s.UI)
 			if err != nil {
 				s.writeOut([]byte("\r\n" + err.Error() + "\r\n"))
 				s.setPhase("failed", -1)
@@ -516,12 +545,12 @@ func startRun(file, mode string) (*runSession, error) {
 			s.writeOut([]byte("$ " + cmdline + "\r\n"))
 			if code, ok := runShellOnce(cmdline, dir, env, s, runMaxBuildTime); !ok || code != 0 {
 				if code != 0 {
-					s.writeOut([]byte(fmt.Sprintf("\r\n[编译失败，退出码 %d]\r\n", code)))
+					s.writeOut([]byte(fmt.Sprintf("\r\n%s%d]\r\n", tt(s.UI, "[build failed, exit code ", "[编译失败，退出码 ", "[編譯失敗，退出碼 "), code)))
 					s.setPhase("failed", code)
 				}
 				return
 			}
-			s.writeOut([]byte("[编译通过]\r\n"))
+			s.writeOut([]byte(tt(s.UI, "[build ok]\r\n", "[编译通过]\r\n", "[編譯通過]\r\n")))
 		}
 
 		// 运行阶段
@@ -533,14 +562,14 @@ func startRun(file, mode string) (*runSession, error) {
 		s.writeOut([]byte("$ " + cmdline + "\r\n"))
 		pty, err := OpenPTY()
 		if err != nil {
-			s.writeOut([]byte("打开伪终端失败：" + err.Error() + "\r\n"))
+			s.writeOut([]byte(tt(s.UI, "Failed to open a pty: ", "打开伪终端失败：", "開啟偽終端失敗：") + err.Error() + "\r\n"))
 			s.setPhase("failed", -1)
 			return
 		}
 		_ = pty.SetSize(120, 36)
 		proc, err := newProcess(runShellForRun, runShellArgs(cmdline), dir, env, pty)
 		if err != nil {
-			s.writeOut([]byte("启动失败：" + err.Error() + "\r\n"))
+			s.writeOut([]byte(tt(s.UI, "Failed to start: ", "启动失败：", "啟動失敗：") + err.Error() + "\r\n"))
 			s.setPhase("failed", -1)
 			return
 		}
@@ -593,7 +622,7 @@ func startRun(file, mode string) (*runSession, error) {
 			}
 		}
 		s.mu.Unlock()
-		s.writeOut([]byte(fmt.Sprintf("\r\n[进程结束，退出码 %d]\r\n", code)))
+		s.writeOut([]byte(fmt.Sprintf("\r\n%s%d]\r\n", tt(s.UI, "[process exited, code ", "[进程结束，退出码 ", "[行程結束，退出碼 "), code)))
 		_ = os.RemoveAll(tmpDir)
 	}()
 
@@ -665,7 +694,7 @@ func handleRun(w http.ResponseWriter, r *http.Request) {
 	case "frame":
 		handleRunFrame(w, r)
 	default:
-		writeJSON(w, 404, map[string]any{"ok": false, "message": "未知的接口：" + sub})
+		writeJSON(w, 404, map[string]any{"ok": false, "message": rm(r, "Unknown endpoint: ", "未知的接口：", "未知的介面：") + sub})
 	}
 }
 
@@ -691,7 +720,7 @@ func handleRunList(w http.ResponseWriter, r *http.Request) {
 	if dir == "" {
 		dir = root
 	}
-	abs, err := absUnder(root, dir)
+	abs, err := absUnder(root, dir, runLangOf(r))
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "message": err.Error()})
 		return
@@ -708,7 +737,7 @@ func handleRunResolve(w http.ResponseWriter, r *http.Request) {
 	root := runRoot()
 	name := q(r, "name")
 	if name == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "message": "缺少 name"})
+		writeJSON(w, 400, map[string]any{"ok": false, "message": rm(r, "Missing name", "缺少 name", "缺少 name")})
 		return
 	}
 	cands := resolveByName(root, name)
@@ -717,7 +746,7 @@ func handleRunResolve(w http.ResponseWriter, r *http.Request) {
 
 func handleRunRead(w http.ResponseWriter, r *http.Request) {
 	root := runRoot()
-	abs, err := absUnder(root, q(r, "file"))
+	abs, err := absUnder(root, q(r, "file"), runLangOf(r))
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "message": err.Error()})
 		return
@@ -750,7 +779,7 @@ func handleRunRead(w http.ResponseWriter, r *http.Request) {
 
 func handleRunLang(w http.ResponseWriter, r *http.Request) {
 	root := runRoot()
-	abs, err := absUnder(root, q(r, "file"))
+	abs, err := absUnder(root, q(r, "file"), runLangOf(r))
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "message": err.Error()})
 		return
@@ -758,7 +787,7 @@ func handleRunLang(w http.ResponseWriter, r *http.Request) {
 	lang := findLang(abs)
 	if lang == nil {
 		writeJSON(w, 200, map[string]any{"ok": true, "file": abs, "lang": "", "supported": false,
-			"message": "认不出这种文件类型：" + filepath.Ext(abs)})
+			"message": rm(r, "Unknown file type: ", "认不出这种文件类型：", "認不出這種檔案類型：") + filepath.Ext(abs)})
 		return
 	}
 	tool := whichTool(lang.Need)
@@ -784,7 +813,7 @@ func handleRunStart(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "term"
 	}
-	s, err := startRun(q(r, "file"), mode)
+	s, err := startRun(q(r, "file"), mode, runLangOf(r))
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"ok": false, "message": err.Error()})
 		return
@@ -816,7 +845,7 @@ func handleRunPoll(w http.ResponseWriter, r *http.Request) {
 	s := runs[q(r, "id")]
 	runsMu.Unlock()
 	if s == nil {
-		writeJSON(w, 404, map[string]any{"ok": false, "message": "这个运行已经结束了"})
+		writeJSON(w, 404, map[string]any{"ok": false, "message": rm(r, "This run has ended", "这个运行已经结束了", "這個執行已經結束了")})
 		return
 	}
 	from, _ := strconv.ParseInt(q(r, "off"), 10, 64)
@@ -828,7 +857,7 @@ func handleRunStop(w http.ResponseWriter, r *http.Request) {
 	s := runs[q(r, "id")]
 	runsMu.Unlock()
 	if s == nil {
-		writeJSON(w, 404, map[string]any{"ok": false, "message": "这个运行已经结束了"})
+		writeJSON(w, 404, map[string]any{"ok": false, "message": rm(r, "This run has ended", "这个运行已经结束了", "這個執行已經結束了")})
 		return
 	}
 	s.once.Do(func() { close(s.stop) })
@@ -848,7 +877,7 @@ func handleRunResize(w http.ResponseWriter, r *http.Request) {
 	s := runs[q(r, "id")]
 	runsMu.Unlock()
 	if s == nil {
-		writeJSON(w, 404, map[string]any{"ok": false, "message": "这个运行已经结束了"})
+		writeJSON(w, 404, map[string]any{"ok": false, "message": rm(r, "This run has ended", "这个运行已经结束了", "這個執行已經結束了")})
 		return
 	}
 	cols, _ := strconv.Atoi(q(r, "cols"))
@@ -873,7 +902,7 @@ func handleRunInput(w http.ResponseWriter, r *http.Request) {
 	s := runs[q(r, "id")]
 	runsMu.Unlock()
 	if s == nil {
-		writeJSON(w, 404, map[string]any{"ok": false, "message": "这个运行已经结束了"})
+		writeJSON(w, 404, map[string]any{"ok": false, "message": rm(r, "This run has ended", "这个运行已经结束了", "這個執行已經結束了")})
 		return
 	}
 	kind := q(r, "type")
@@ -911,7 +940,7 @@ func handleRunInput(w http.ResponseWriter, r *http.Request) {
 			cmd := exec.Command("xdotool", args...)
 			cmd.Env = env
 			if err := cmd.Run(); err != nil {
-				writeJSON(w, 500, map[string]any{"ok": false, "message": "xdotool 失败：" + err.Error()})
+				writeJSON(w, 500, map[string]any{"ok": false, "message": rm(r, "xdotool failed: ", "xdotool 失败：", "xdotool 失敗：") + err.Error()})
 				return
 			}
 			writeJSON(w, 200, map[string]any{"ok": true})
@@ -1020,18 +1049,18 @@ func handleRunFrame(w http.ResponseWriter, r *http.Request) {
 	s := runs[q(r, "id")]
 	runsMu.Unlock()
 	if s == nil {
-		writeJSON(w, 404, map[string]any{"ok": false, "message": "这个运行已经结束了"})
+		writeJSON(w, 404, map[string]any{"ok": false, "message": rm(r, "This run has ended", "这个运行已经结束了", "這個執行已經結束了")})
 		return
 	}
 	s.mu.Lock()
 	gui := s.gui
 	s.mu.Unlock()
 	if gui == nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "message": "不是图形运行"})
+		writeJSON(w, 400, map[string]any{"ok": false, "message": rm(r, "Not a GUI run", "不是图形运行", "不是圖形執行")})
 		return
 	}
 	if !gui.Frames {
-		writeJSON(w, 400, map[string]any{"ok": false, "message": "本机没有 ImageMagick 的 import，抓不了画面"})
+		writeJSON(w, 400, map[string]any{"ok": false, "message": rm(r, "ImageMagick import is not installed — cannot grab frames", "本机没有 ImageMagick 的 import，抓不了画面", "本機沒有 ImageMagick 的 import，抓不了畫面")})
 		return
 	}
 	bin := whichTool([]string{"import", "magick"})
@@ -1047,7 +1076,7 @@ func handleRunFrame(w http.ResponseWriter, r *http.Request) {
 	if err := cmd.Run(); err != nil || out.Len() == 0 {
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {
-			msg = "抓帧失败"
+			msg = rm(r, "Frame grab failed", "抓帧失败", "抓幀失敗")
 		}
 		writeJSON(w, 500, map[string]any{"ok": false, "message": msg})
 		return

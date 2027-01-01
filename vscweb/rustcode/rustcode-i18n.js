@@ -339,6 +339,8 @@
 		'background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground);',
 		'border:1px solid var(--vscode-dropdown-border,transparent);}',
 		'.rcs-lang-select:focus{border-color:var(--vscode-focusBorder);}',
+		'.rcs-senior-row{display:flex;align-items:center;gap:8px;margin-top:4px;font-size:12px;'
+		+ 'cursor:pointer;color:var(--vscode-foreground);}',
 	].join('\n');
 
 	function fillSelect(sel, filter) {
@@ -423,7 +425,17 @@
 		return 'No translation for ' + n + ' yet — this UI falls back to English until it is translated.';
 	}
 
-	function injectSettings() {
+function seniorText() {
+	if (isZhS) return '老年程序员模式：显示按钮和状态文字，默认只显示图标。';
+	if (isZhT) return '高齡程式員模式：顯示按鈕和狀態文字，預設只顯示圖示。';
+	return 'Senior Programmer Mode: show button and status text. Off = icons only.';
+}
+
+function seniorOn() {
+	try { return localStorage.getItem('rcs.senior') === '1'; } catch (e) { return false; }
+}
+
+function injectSettings() {
 		var body = document.querySelector('.settings-editor .settings-body') || document.querySelector('.settings-body');
 		if (!body || body.querySelector('.rcs-lang-section')) return;
 
@@ -447,6 +459,8 @@
 			'<div class="rcs-lang-right">' +
 			'  <input class="rcs-lang-search" spellcheck="false" placeholder="' + searchPh + '">' +
 			'  <select class="rcs-lang-select" aria-label="' + title + '"></select>' +
+			'  <label class="rcs-senior-row"><input type="checkbox" class="rcs-senior-box"' +
+			(seniorOn() ? ' checked' : '') + '><span>' + seniorText() + '</span></label>' +
 			'</div>';
 		body.insertBefore(box, body.firstChild);
 
@@ -455,6 +469,10 @@
 		fillSelect(sel, '');
 		search.addEventListener('input', function () {
 			fillSelect(sel, search.value);
+		});
+		box.querySelector('.rcs-senior-box').addEventListener('change', function (ev) {
+			try { localStorage.setItem('rcs.senior', ev.target.checked ? '1' : '0'); } catch (e) { /* 隐私模式 */ }
+			try { window.dispatchEvent(new CustomEvent('rcs:senior')); } catch (e) { /* 旧内核 */ }
 		});
 		sel.addEventListener('change', function () {
 			if (!sel.value) return;

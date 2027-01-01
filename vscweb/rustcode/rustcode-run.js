@@ -53,6 +53,19 @@
 		}
 	};
 
+// 后端提示文案也按界面语言出，所以每个请求都带上 lang
+	function uiLang() {
+		var L = window.RCSLang;
+		if (L && L.hant) return 'hant';
+		if (L && L.zh) return 'zh';
+		return 'en';
+	}
+
+	// 老年程序员模式：默认只显示图标，打开后才显示文字
+	function isSenior() {
+		try { return localStorage.getItem('rcs.senior') === '1'; } catch (e) { return false; }
+	}
+
 	function txt() {
 		var L = window.RCSLang;
 		if (L && L.hant) return T.hant;
@@ -101,6 +114,7 @@
 	}
 
 	function api(kind, params) {
+		params = Object.assign({ lang: uiLang() }, params || {});
 		var parts = [];
 		Object.keys(params || {}).forEach(function (k) {
 			var v = params[k];
@@ -315,6 +329,7 @@
 		});
 		frameImg.addEventListener('dblclick', function () { pad.focus(); });
 
+		wrap.classList.toggle('rcs-senior', isSenior());
 		updateModeUi();
 		layoutPanel();
 		return wrap;
@@ -688,6 +703,8 @@
 			'.rcs-run-head,.rcs-pick-head{display:flex;align-items:center;gap:6px;height:32px;padding:0 8px;flex:0 0 auto;',
 			'border-bottom:1px solid var(--vscode-editorGroup-border,rgba(128,128,128,.35));',
 			'background:var(--vscode-editorGroupHeader-tabsBackground,#2d2d2d)}',
+			'.rcs-run-titletext,.rcs-run-btn-t{display:none}',
+			'#rcs-run.rcs-senior .rcs-run-titletext,#rcs-run.rcs-senior .rcs-run-btn-t{display:inline}',
 			'.rcs-run-titletext{font-weight:600;white-space:nowrap}',
 			'.rcs-run-lang{padding:1px 6px;border-radius:4px;font-size:11px;',
 			'background:var(--vscode-badge-background,#4d4d4d);color:var(--vscode-badge-foreground,#fff)}',
@@ -735,7 +752,6 @@
 			'.rcs-pick-dim .rcs-pick-name{opacity:.55}',
 			'.rcs-pick-empty{padding:12px;opacity:.7}',
 			'@media (max-width:760px){',
-			'.rcs-run-btn-t{display:none}',
 			'.rcs-run-lang{display:none}',
 			'.rcs-run-file{max-width:30%}',
 			'.rcs-run-head,.rcs-pick-head{height:34px;gap:4px}',
@@ -757,6 +773,9 @@
 		var mo = new MutationObserver(function () { injectButtons(); });
 		mo.observe(document.body, { childList: true, subtree: true });
 		window.addEventListener('resize', layoutPanel);
+		window.addEventListener('rcs:senior', function () {
+			if (rootEl) rootEl.classList.toggle('rcs-senior', isSenior());
+		});
 
 		// Ctrl+F5：跟原版一致的运行快捷键
 		document.addEventListener('keydown', function (e) {
