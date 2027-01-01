@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "2.1.0"
 
 var runtimeGOOS = runtime.GOOS
 

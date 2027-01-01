@@ -23,7 +23,8 @@ import (
 )
 
 const (
-	previewMaxFile  = 8 << 20  // 单个待预览文件上限␊	previewMaxPart  = 8 << 20  // MHTML 里单个 part 上限
+	previewMaxFile  = 8 << 20  // 单个待预览文件上限
+	previewMaxPart  = 8 << 20  // MHTML 里单个 part 上限
 	previewMaxAll   = 24 << 20 // MHTML 总上限
 	previewMaxAsset = 24 << 20 // 单个资源上限
 )

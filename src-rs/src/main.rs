@@ -20,7 +20,7 @@ use std::time::Duration;
 use json::Json;
 use log::Logger;
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "2.1.0";
 
 struct Config {
     rust_host: String,

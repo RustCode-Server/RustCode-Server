@@ -693,6 +693,10 @@ func handleRun(w http.ResponseWriter, r *http.Request) {
 		handleRunResize(w, r)
 	case "frame":
 		handleRunFrame(w, r)
+	case "preview":
+		handleRunPreview(w, r)
+	case "asset":
+		handleRunAsset(w, r)
 	default:
 		writeJSON(w, 404, map[string]any{"ok": false, "message": rm(r, "Unknown endpoint: ", "未知的接口：", "未知的介面：") + sub})
 	}

@@ -6,7 +6,7 @@
  * /api/run/asset 一并送出；MHTML 里的内嵌资源由后端拆包后直接变成 data URI。
  *
  * 落点：编辑器标题栏右侧（原生 .editor-actions 工具栏），不另造浮动面板；
- * 面板只在编辑器区域内钺开，样式全部走 VS Code 主题变量。
+ * 面板只在编辑器区域内铺开，样式全部走 VS Code 主题变量。
  *
  * 数据：/api/run/preview、/api/run/asset（由 Rust 侧反代到 Go 后端）。
  */
