@@ -228,6 +228,16 @@ h2{font-size:clamp(28px,3.6vw,44px);line-height:1.12;letter-spacing:-.035em;font
 .vfile a{font-size:11.5px;font-weight:650;color:var(--teal2);display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .vfile a svg{width:10px;height:10px}
 .vfile a:hover{color:var(--ink)}
+.vfile.miss .fn{color:var(--muted2);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--muted2) 55%,transparent)}
+.vfile.miss .fi{opacity:.5}
+.vfile .tagx{font-family:var(--mono);font-size:9px;padding:2px 6px;border-radius:999px;border:1px dashed var(--line2);color:var(--muted2);white-space:nowrap}
+.vfile .alt{font-size:11px;font-weight:600;color:var(--teal2);display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.vfile .alt svg{width:10px;height:10px}
+.vfile .alt:hover{color:var(--ink)}
+.vsum{display:flex;gap:16px;flex-wrap:wrap;margin:16px 0 0;font-family:var(--mono);font-size:11.5px;color:var(--muted2)}
+.vsum b{color:var(--ink);font-weight:650}
+.vsum span{display:inline-flex;align-items:center;gap:6px}
+.vsum i{width:5px;height:5px;border-radius:50%;background:var(--teal);opacity:.8}
 .vfoot{padding:14px 22px;font-size:11.5px;color:var(--muted2);border-top:1px solid var(--line);line-height:1.7;
   background:color-mix(in srgb,var(--ink) 2%,transparent)}
 
@@ -291,12 +301,17 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
   .vrow{padding:13px 16px;gap:9px;flex-wrap:wrap}
   .vrow .t{width:auto}
   .vrow .dt{font-size:11px}
-  .vrow .cnt{display:none}
+  .vrow .cnt{display:inline-block;font-size:9.5px;padding:2px 6px}
   .vrow .sp{display:none}
   .vrow .vexp{margin-left:auto}
-  .vfiles{padding:2px 16px 10px}
-  .vfile .fl{display:none}
-  .vfile .fn{font-size:10px}
+  .vrow .go{display:none}
+  .vsum{gap:10px;font-size:10.5px;margin-top:12px}
+  .vfiles{padding:2px 14px 10px}
+  .vfile{gap:9px}
+  .vfile .fn{display:none}
+  .vfile .fl{display:inline;white-space:normal;flex:1;color:var(--ink2);font-size:11.5px}
+  .vfile.miss .fl{color:var(--muted2)}
+  .vfile a,.vfile .alt{margin-left:auto;font-size:11px}
   .org{padding:30px 22px;border-radius:20px;grid-template-columns:1fr;gap:18px}
   .org img{width:46px;height:46px;border-radius:12px}
   .latest-top{padding:16px 16px}
@@ -484,6 +499,7 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
         </div>
       </div>
 
+      <div class="vsum rv" id="vsum"></div>
       <div class="vlist rv" id="vlist"></div>
     </div>
   </section>
@@ -623,7 +639,19 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
     renderPkgs();
   });
 
-  /* ---- 版本历史：每一版都能直接下 ---- */
+  /* ---- 版本历史：八个平台位全在，当年没发的标未发布、可下最新同平台包 ---- */
+  var ALIAS = { 'linux-arm64':'arm64', 'windows-amd64':'Windows-x64' };
+  var DL_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="M7.5 10 12 14.5 16.5 10"/><path d="M5 19h14"/></svg>';
+  var ARROW_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13"/><path d="M12 5l7 7-7 7"/></svg>';
+  var CARET_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+
+  function realId(r, id){
+    if (r.ids.indexOf(id) >= 0) return id;
+    var a = ALIAS[id];
+    if (a && r.ids.indexOf(a) >= 0) return a;
+    return null;
+  }
+
   function osOf(id){
     if (/^windows/i.test(id)) return 'windows';
     if (id === 'src') return 'file';
@@ -633,29 +661,48 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
   function renderVersions(){
     vlistEl.innerHTML = RELEASES.map(function(r, i){
       var ids = r.ids || NEW7;
-      var files = ids.map(function(id){
-        return '<div class="vfile">' +
+      var miss = 0;
+      var files = NEW7.map(function(id){
+        var rid = realId(r, id), label = LABEL[id] || id;
+        if (rid){
+          return '<div class="vfile">' +
+            '<span class="fi">' + (ICON[osOf(rid)] || ICON.file) + '</span>' +
+            '<span class="fn">RustCode-Server-' + rid + '.zip</span>' +
+            '<span class="fl">' + label + '</span>' +
+            '<a href="' + dl(r.tag, rid) + '" target="_blank" rel="noopener">下载' + DL_SVG + '</a>' +
+          '</div>';
+        }
+        miss++;
+        return '<div class="vfile miss">' +
           '<span class="fi">' + (ICON[osOf(id)] || ICON.file) + '</span>' +
-          '<span class="fn">RustCode-Server-' + id + '.zip</span>' +
-          '<span class="fl">' + (LABEL[id] || id) + '</span>' +
-          '<a href="' + dl(r.tag, id) + '" target="_blank" rel="noopener">下载' +
-          '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="M7.5 10 12 14.5 16.5 10"/><path d="M5 19h14"/></svg></a>' +
+          '<span class="fn">' + (id === 'src' ? 'RustCode-Server-src.zip' : 'RustCode-Server-' + id + '.zip') + '</span>' +
+          '<span class="fl">' + label + ' · <span class="tagx">该版未发布</span></span>' +
+          (id === 'src'
+            ? '<span class="alt" style="opacity:.4">—</span>'
+            : '<a class="alt" href="' + dl(LATEST, id) + '" target="_blank" rel="noopener">下最新 ' + label + ARROW_SVG + '</a>') +
         '</div>';
       }).join('');
       return '<div class="vrow" data-open="0">' +
         '<span class="t">' + r.tag + '</span>' +
         (i === 0 ? '<span class="flag">最新</span>' : '') +
         '<span class="dt">' + r.date + '</span>' +
-        '<span class="cnt">' + ids.length + ' 个包</span>' +
+        '<span class="cnt">' + (miss ? ids.length + ' / ' + NEW7.length + ' 个文件' : NEW7.length + ' 个文件') + '</span>' +
         '<span class="sp"></span>' +
-        '<span class="vexp">展开' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>' +
+        '<span class="vexp">展开' + CARET_SVG + '</span>' +
         '<a class="go" href="' + TAGPAGE + r.tag + '#assets" target="_blank" rel="noopener">Release' +
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13"/><path d="M12 5l7 7-7 7"/></svg></a>' +
       '</div>' +
       '<div class="vfiles" hidden>' + files + '</div>';
     }).join('') +
-    '<div class="vfoot">仓库里全部 ' + RELEASES.length + ' 个发布版本都在上面（日期按北京时间），点任意一行展开该版本当时的真实资产、直接下载。v0.14–v2.1 是七平台 + 源码共八个包；v0.11–v0.13 早期只有 ARM64、Windows x64 与源码三个；v0.10（2026-12-24，仓库最早的一版）只有 ARM64 与 Windows x64。每发一个新版，这里就多一行。</div>';
+    '<div class="vfoot">仓库里一共 ' + RELEASES.length + ' 个发布版本，从 ' + RELEASES[RELEASES.length - 1].tag + '（' + RELEASES[RELEASES.length - 1].date + '）一路到 ' + LATEST + '。点开任意一行，八个平台位全在：当年真发过的点「下载」直接拿；标「该版未发布」的是那一版当年没做这个平台的包，旁边的按钮直接给你最新版的同平台包。v0.14 起才有七平台 + 源码共八个文件，v0.11–v0.13 只有三个，v0.10 只有两个。每发一个新版，这里就多一行。</div>';
+
+    var total = RELEASES.reduce(function(s, r){ return s + (r.ids || NEW7).length; }, 0);
+    var oldest = RELEASES[RELEASES.length - 1];
+    $('#vsum').innerHTML =
+      '<span><i></i><b>' + RELEASES.length + '</b> 个发布版本</span>' +
+      '<span><i></i><b>' + total + '</b> 个真实资产文件</span>' +
+      '<span><i></i>' + oldest.tag + ' · ' + oldest.date + ' → ' + LATEST + ' · ' + RELEASES[0].date + '</span>' +
+      '<span><i></i>日期按北京时间</span>';
   }
 
   vlistEl.addEventListener('click', function(e){
@@ -663,6 +710,8 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
     if (!row || e.target.closest('a')) return;
     var open = row.getAttribute('data-open') === '1';
     row.setAttribute('data-open', open ? '0' : '1');
+    var vx = row.querySelector('.vexp');
+    if (vx) vx.innerHTML = open ? '展开' + CARET_SVG : '收起' + CARET_SVG;
     var nx = row.nextElementSibling;
     if (nx && nx.classList.contains('vfiles')) nx.hidden = open;
   });
