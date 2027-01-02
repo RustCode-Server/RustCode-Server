@@ -18,8 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GOFLAGS: -mod=mod
+      # 只给根目录，具体 lib 由 build-matrix.sh 按架构自选；
+      # 不要全局写死 RUSTCODE_MINGW_LIB，否则 arm64/386 会错链 x64 导入库。
       RUSTCODE_MINGW_ROOT: /tmp/winglib
-      RUSTCODE_MINGW_LIB: /tmp/winglib/x64/mingw64/lib
       RUSTCODE_CARGO_OFFLINE: ""
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -30,7 +31,7 @@ jobs:
       - name: 套用本地改动并推送 master
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/files.tgz https://aka.doubaocdn.com/s/jvK17OV4ZV
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/files.tgz https://aka.doubaocdn.com/s/jvK17OV4ZV
           echo "21e4f5809291e5fd7d0b64a2ed430ac444bc9e40243c5b2d42445c814d280bec  /tmp/files.tgz" | sha256sum -c -
           tar xzf /tmp/files.tgz -C .
           rm -f .v23.trigger
@@ -53,7 +54,7 @@ jobs:
             armv7-unknown-linux-musleabihf i686-unknown-linux-musl \
             x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm i686-pc-windows-gnullvm
 
-      - name: Windows 导入库
+      - name: Windows 导入库（按架构分别下载）
         run: |
           set -euo pipefail
           base=https://repo.msys2.org/mingw
@@ -61,11 +62,13 @@ jobs:
           for p in "mingw64:mingw-w64-x86_64-crt:/tmp/winglib/x64/mingw64/lib" "mingw32:mingw-w64-i686-crt:/tmp/winglib/x86/mingw32/lib" "clangarm64:mingw-w64-clang-aarch64-crt:/tmp/winglib/arm64/clangarm64/lib"; do
             top=${p%%:*}; rest=${p#*:}; pkg=${rest%%:*}; dest=${rest#*:}
             tmp=$(mktemp -d)
-            curl -fsSL -o "$tmp/p.tar.zst" "$base/$top/$pkg-$v-any.pkg.tar.zst"
+            curl -fSL --retry 5 --retry-all-errors --connect-timeout 20 -o "$tmp/p.tar.zst" "$base/$top/$pkg-$v-any.pkg.tar.zst"
             tar --zstd -xf "$tmp/p.tar.zst" -C "$tmp" "$top/lib"
             mkdir -p "$dest"
             cp -a "$tmp/$top/lib/." "$dest/"
             rm -rf "$tmp"
+            test -f "$dest/libkernel32.a" || { echo "::error::缺少 $dest/libkernel32.a"; exit 1; }
+            echo "OK $dest"
           done
 
       - name: 构建七平台
@@ -82,7 +85,7 @@ jobs:
 
       - name: 源码包
         run: |
-          set -uo pipefail
+          set -euo pipefail
           T="$(mktemp -d)"; S="$T/RustCode-Server-src"; mkdir -p "$S"
           cp README.md SOURCE-README.md "$S/" 2>/dev/null || true
           cp -r src-go src-rs build config lib tools "$S/" 2>/dev/null || true
@@ -95,9 +98,19 @@ jobs:
           rm -f RustCode-Server-src.zip
           ( cd "$T" && zip -qr "$GITHUB_WORKSPACE/RustCode-Server-src.zip" RustCode-Server-src )
 
+      - name: 校验七平台产物
+        run: |
+          set -euo pipefail
+          for p in linux-amd64 linux-arm64 linux-armv7 linux-386 windows-amd64 windows-arm64 windows-386; do
+            f="RustCode-Server-$p.zip"
+            test -s "$f" || { echo "::error::缺少或为空: $f"; exit 1; }
+          done
+          test -s RustCode-Server-src.zip || { echo "::error::缺少源码包"; exit 1; }
+          ls -lh RustCode-Server-*.zip
+
       - name: 发布 v2.3
         run: |
-          set -uo pipefail
+          set -euo pipefail
           cat > /tmp/notes.md <<'NOTES'
           ## v2.3
 
@@ -131,7 +144,9 @@ jobs:
             gh release create v2.3 --target master --title "v2.3" --notes-file /tmp/notes.md
           fi
           shopt -s nullglob
-          for f in RustCode-Server-*.zip; do gh release upload v2.3 "$f" --clobber || echo "::error::upload failed $f"; done
+          for f in RustCode-Server-*.zip; do
+            gh release upload v2.3 "$f" --clobber
+          done
           gh release view v2.3 --json assets --jq '.assets[].name'
 
       - name: 清理一次性工作流
