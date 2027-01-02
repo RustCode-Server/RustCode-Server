@@ -63,7 +63,7 @@ jobs:
           nt "$base/clangarm64/mingw-w64-clang-aarch64-crt-$v-any.pkg.tar.zst" clangarm64 /tmp/winglib/arm64/clangarm64/lib
           ls -l /tmp/winglib/x64/mingw64/lib/libkernel32.a
 
-      - name: 链接桩补丁（仅在缺失时追加，不改仓库）
+      - name: 链接桩补丁
         run: |
           set -euo pipefail
           f=tools/unwind-stub/src/lib.rs
@@ -76,10 +76,9 @@ pub extern "C" fn _gnu_exception_handler(_e: *mut u8) -> i32 { 0 }
 #[no_mangle]
 pub static mut __mingw_oldexcpt_handler: *mut u8 = core::ptr::null_mut();
 PATCH
-            echo "已追加链接桩"
           fi
 
-      - name: 构建（arm64 + Windows + package）
+      - name: 构建
         run: |
           set -uo pipefail
           chmod +x build/*.sh 2>/dev/null || true
@@ -94,7 +93,7 @@ PATCH
               exit 1
             fi
           done
-          ls -lh RustCode-Server-*.zip dist-arm64 dist-windows 2>/dev/null || true
+          ls -lh RustCode-Server-*.zip 2>/dev/null || true
 
       - name: 源码包
         run: |
@@ -103,11 +102,8 @@ PATCH
             T="$(mktemp -d)"
             S="$T/RustCode-Server-src"
             mkdir -p "$S"
-            cp README.md "$S/" 2>/dev/null || true
-            cp SOURCE-README.md "$S/" 2>/dev/null || true
-            cp -r src-go "$S/" 2>/dev/null || true
-            cp -r src-rs "$S/" 2>/dev/null || true
-            cp -r build config lib tools "$S/" 2>/dev/null || true
+            cp README.md SOURCE-README.md "$S/" 2>/dev/null || true
+            cp -r src-go src-rs build config lib tools "$S/" 2>/dev/null || true
             rm -rf "$S/src-rs/target" "$S/build/.cache"
             find "$S" -type d -name target -prune -exec rm -rf {} + 2>/dev/null || true
             mkdir -p "$S/vscweb"
@@ -120,7 +116,6 @@ PATCH
             gh issue create --title "publish fail ${{ matrix.tag }} src" --body "$(tail -c 7000 /tmp/src.log)" || true
             exit 1
           }
-          tail -3 /tmp/src.log
 
       - name: 发布
         run: |
@@ -142,7 +137,6 @@ PATCH
             shopt -s nullglob
             files=(RustCode-Server-*.zip)
             echo "待上传 ${#files[@]} 个"
-            printf '%s\n' "${files[@]}"
             if [ ${#files[@]} -gt 0 ]; then gh release upload "$TAG" "${files[@]}" --clobber; fi
             gh release view "$TAG" --json assets --jq '.assets[].name'
           } > /tmp/pub.log 2>&1 || {
@@ -150,4 +144,21 @@ PATCH
             gh issue create --title "publish fail $TAG" --body "$(tail -c 7000 /tmp/pub.log)" || true
             exit 1
           }
-          tail -20 /tmp/pub.log
+
+      - name: 诊断
+        if: always()
+        run: |
+          {
+            echo "=== 产物 ==="
+            ls -lh RustCode-Server-*.zip 2>&1 | head -10
+            echo "=== dist ==="
+            ls dist-arm64 dist-windows 2>&1 | head -20
+            echo "=== 发布日志 ==="
+            tail -30 /tmp/pub.log 2>&1
+            echo "=== 构建日志尾部 ==="
+            tail -20 /tmp/build-windows.log 2>&1
+            tail -10 /tmp/package.log 2>&1
+            echo "=== release ==="
+            gh release view v0.10 --json assets,name,tagName 2>&1 | head -40
+          } > /tmp/diag.log 2>&1
+          gh issue create --title "diag v0.10" --body "$(tail -c 8000 /tmp/diag.log)" || true
