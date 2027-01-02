@@ -43,7 +43,7 @@ func init() {
 	}
 	cfg, err := LoadConfig(cfgPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[vcsapi] 读取配置失败，内置 VCS 后端未启动: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[vcsapi] failed to read config; built-in VCS backend not started: %v\n", err)
 		return
 	}
 	mux := http.NewServeMux()
@@ -53,7 +53,7 @@ func init() {
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 15 * time.Second}
 	go func() {
 		if e := srv.ListenAndServe(); e != nil {
-			fmt.Fprintf(os.Stderr, "[vcsapi] 内置 VCS 后端监听 %s 失败: %v\n", addr, e)
+			fmt.Fprintf(os.Stderr, "[vcsapi] built-in VCS backend failed to listen on %s: %v\n", addr, e)
 		}
 	}()
 }

@@ -85,7 +85,7 @@ func newClient(conn *wsConn, cfg Config, logger *log.Logger) *Client {
 func (c *Client) send(v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
-		c.log.Printf("序列化响应失败: %v", err)
+		c.log.Printf("failed to marshal response: %v", err)
 		return
 	}
 	c.writeMu.Lock()
@@ -94,7 +94,7 @@ func (c *Client) send(v any) {
 		return
 	}
 	if err := c.conn.WriteText(data); err != nil {
-		c.log.Printf("写入 WebSocket 失败: %v", err)
+		c.log.Printf("failed to write to WebSocket: %v", err)
 	}
 }
 
@@ -122,7 +122,7 @@ func (c *Client) Serve() {
 		payload, opcode, err := c.conn.ReadMessage()
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-				c.log.Printf("读取 WebSocket 消息结束: %v", err)
+				c.log.Printf("WebSocket message read ended: %v", err)
 			}
 			return
 		}
@@ -171,7 +171,7 @@ func (c *Client) handleCreate(req request) {
 
 	sess, err := c.startSession(req)
 	if err != nil {
-		c.log.Printf("创建 pty 会话失败: %v", err)
+		c.log.Printf("failed to create pty session: %v", err)
 		c.sendError(req.ID, err.Error())
 		return
 	}
@@ -209,7 +209,7 @@ func (c *Client) startSession(req request) (*Session, error) {
 	}
 	if err := ptyDev.SetSize(req.Cols, req.Rows); err != nil {
 		ptyDev.Close()
-		return nil, fmt.Errorf("设置初始窗口大小失败: %w", err)
+		return nil, fmt.Errorf("failed to set initial window size: %w", err)
 	}
 
 	cwd := req.Cwd
@@ -230,13 +230,13 @@ func (c *Client) startSession(req request) (*Session, error) {
 	proc, err := newProcess(shell, args, cwd, buildEnv(c.cfg, req), ptyDev)
 	if err != nil {
 		ptyDev.Close()
-		return nil, fmt.Errorf("启动 shell %q 失败: %w", shell, err)
+		return nil, fmt.Errorf("failed to start shell %q: %w", shell, err)
 	}
 	if err := ptyDev.CloseSlaveInParent(); err != nil {
-		c.log.Printf("关闭父进程持有的从设备失败: %v", err)
+		c.log.Printf("failed to close the slave device held by the parent: %v", err)
 	}
 
-	c.log.Printf("pty 会话已创建 id=%s pid=%d shell=%s cwd=%s", req.ID, proc.pid(), shell, cwd)
+	c.log.Printf("pty session created id=%s pid=%d shell=%s cwd=%s", req.ID, proc.pid(), shell, cwd)
 
 	return &Session{
 		ID:       req.ID,
@@ -266,7 +266,7 @@ func (c *Client) handleInput(req request) {
 	sess.writeMu.Lock()
 	defer sess.writeMu.Unlock()
 	if _, err := sess.pty.Write(raw); err != nil {
-		c.log.Printf("写入 pty 失败 id=%s: %v", req.ID, err)
+		c.log.Printf("failed to write to pty id=%s: %v", req.ID, err)
 	}
 }
 
@@ -277,7 +277,7 @@ func (c *Client) handleResize(req request) {
 		return
 	}
 	if err := sess.pty.SetSize(req.Cols, req.Rows); err != nil {
-		c.log.Printf("调整 pty 尺寸失败 id=%s: %v", req.ID, err)
+		c.log.Printf("failed to resize pty id=%s: %v", req.ID, err)
 	}
 }
 
@@ -314,7 +314,7 @@ func (c *Client) shutdownAll(reason string) {
 	c.writeMu.Unlock()
 
 	for _, s := range sessions {
-		c.log.Printf("释放 pty 会话 id=%s (%s)", s.ID, reason)
+		c.log.Printf("releasing pty session id=%s (%s)", s.ID, reason)
 		s.Close(c.cfg.Terminal.KillGraceMS)
 	}
 }
@@ -382,7 +382,7 @@ func (c *Client) resolveShell(requested string) (string, error) {
 		return p, nil
 	}
 
-	return "", fmt.Errorf("找不到可执行的 shell，已尝试: %s", strings.Join(tried, ", "))
+	return "", fmt.Errorf("no executable shell found, tried: %s", strings.Join(tried, ", "))
 }
 
 // readLoop 按字节读取 pty 主设备，并用 base64 透传给上层。
@@ -400,7 +400,7 @@ func (s *Session) readLoop() {
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				s.client.log.Printf("pty 读取结束 id=%s: %v", s.ID, err)
+				s.client.log.Printf("pty read ended id=%s: %v", s.ID, err)
 			}
 			return
 		}
@@ -426,7 +426,7 @@ func (s *Session) waitLoop() {
 
 	// 主设备可能在 shell 退出后仍然可读，这里显式关掉，避免 fd 泄漏。
 	s.pty.Close()
-	s.client.log.Printf("pty 会话退出 id=%s code=%d signal=%d", s.ID, code, sig)
+	s.client.log.Printf("pty session exited id=%s code=%d signal=%d", s.ID, code, sig)
 }
 
 // Close 关闭会话：先关闭主设备（内核向控制进程组发送 SIGHUP），
@@ -441,7 +441,7 @@ func (s *Session) Close(graceMS int) {
 			case <-time.After(time.Duration(graceMS) * time.Millisecond):
 			}
 			if err := s.proc.killTree(); err != nil {
-				s.client.log.Printf("强制结束进程树失败 pid=%d: %v", s.Pid, err)
+				s.client.log.Printf("failed to kill process tree pid=%d: %v", s.Pid, err)
 			}
 		}()
 	})
@@ -502,10 +502,10 @@ func shutdownEverything(cfg Config) {
 	allClientsMu.Unlock()
 
 	for _, c := range clients {
-		c.log.Printf("进程退出，关闭连接上的全部 pty")
+		c.log.Printf("process exiting, closing all ptys on this connection")
 		c.shutdownAll("server shutdown")
 		if err := c.conn.Close(); err != nil {
-			c.log.Printf("关闭 WebSocket 失败: %v", err)
+			c.log.Printf("failed to close WebSocket: %v", err)
 		}
 	}
 }
