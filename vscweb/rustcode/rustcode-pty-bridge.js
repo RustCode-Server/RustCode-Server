@@ -113,7 +113,7 @@ class RustcodePtyConnection {
 				this._pending.clear();
 				this._ptys.forEach((pty) => pty.handleConnectionLost());
 				if (!this._closedByUser && ev && ev.code !== 1000) {
-					console.warn(`[rustcode] /ws/pty 连接关闭: code=${ev.code} reason=${ev.reason || ""}`);
+					console.warn(`[rustcode] /ws/pty connection closed: code=${ev.code} reason=${ev.reason || ""}`);
 				}
 			};
 			ws.onerror = () => {
@@ -143,7 +143,7 @@ class RustcodePtyConnection {
 		try {
 			msg = JSON.parse(raw);
 		} catch (e) {
-			console.warn("[rustcode] 无法解析 /ws/pty 消息", e);
+			console.warn("[rustcode] cannot parse /ws/pty message", e);
 			return;
 		}
 
@@ -190,7 +190,7 @@ class RustcodePtyConnection {
 				if (pty) {
 					pty.handleBackendError(msg.message || "pty 错误");
 				} else {
-					console.warn(`[rustcode] pty 错误: ${msg.message}`);
+					console.warn(`[rustcode] pty error: ${msg.message}`);
 				}
 				return;
 			}
@@ -229,13 +229,13 @@ class RustcodePtyConnection {
 
 	input(id, dataBase64) {
 		this._send({ type: "pty.input", id: id, data: dataBase64 }).catch((e) => {
-			console.warn("[rustcode] 发送 pty.input 失败", e);
+			console.warn("[rustcode] failed to send pty.input", e);
 		});
 	}
 
 	resize(id, cols, rows) {
 		this._send({ type: "pty.resize", id: id, cols: cols, rows: rows }).catch((e) => {
-			console.warn("[rustcode] 发送 pty.resize 失败", e);
+			console.warn("[rustcode] failed to send pty.resize", e);
 		});
 	}
 
@@ -381,7 +381,7 @@ class RustcodePty extends BasePty {
 			return;
 		}
 		this.handleData({
-			data: "\r\n\x1b[31m[rustcode] 与 pty 服务的连接已断开\x1b[0m\r\n",
+			data: "\r\n\x1b[31m[rustcode] connection to the pty service was lost\x1b[0m\r\n",
 			trackCommit: false
 		});
 		// 注意：不要提前把 _exited 置位，否则 handleExit 会直接返回。
@@ -609,12 +609,12 @@ function __rustcodeRegisterLocalPtyBackend(instantiationService, terminalInstanc
 			try {
 				accessor.get(ITerminalService).registerProcessSupport(true);
 			} catch (e) {
-				console.error("[rustcode] 打开终端支持失败", e);
+				console.error("[rustcode] failed to open terminal support", e);
 			}
 		});
 
-		console.log("[rustcode] 本地 pty 后端已注册，终端将通过 /ws/pty 工作");
+		console.log("[rustcode] local pty backend registered; the terminal will run over /ws/pty");
 	} catch (e) {
-		console.error("[rustcode] 注册本地 pty 后端失败", e);
+		console.error("[rustcode] failed to register local pty backend", e);
 	}
 }
