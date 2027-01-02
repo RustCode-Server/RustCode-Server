@@ -135,10 +135,11 @@
 		"#" + ROOT_ID + " *{box-sizing:border-box}",
 		"#" + ROOT_ID + " .rcs-fs-bar{display:flex;align-items:center;gap:4px;padding:6px 8px;",
 		"border-bottom:1px solid var(--vscode-panel-border,rgba(128,128,128,.22))}",
-		"#" + ROOT_ID + " .rcs-fs-path{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;",
-		"font-family:var(--vscode-editor-font-family,monospace);font-size:11px;opacity:.9;",
-		"padding:3px 6px;border-radius:3px;background:var(--vscode-input-background,#3c3c3c);",
-		"border:1px solid var(--vscode-input-border,transparent);color:inherit}",
+		"#" + ROOT_ID + " .rcs-fs-ws{flex:1;min-width:0;display:flex;align-items:center;gap:5px;overflow:hidden}",
+		"#" + ROOT_ID + " .rcs-fs-ws .codicon{flex:none;font-size:14px;opacity:.85}",
+		"#" + ROOT_ID + " .rcs-fs-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:55%}",
+		"#" + ROOT_ID + " .rcs-fs-pathview{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
+		"font-family:var(--vscode-editor-font-family,monospace);font-size:11px;opacity:.6}",
 		"#" + ROOT_ID + " .rcs-fs-btn{border:none;background:transparent;color:inherit;cursor:pointer;",
 		"padding:3px 4px;border-radius:3px;display:inline-flex;align-items:center;justify-content:center}",
 		"#" + ROOT_ID + " .rcs-fs-btn:hover{background:var(--vscode-toolbar-hoverBackground,rgba(90,93,94,.31))}",
@@ -176,48 +177,46 @@
 		"font-size:13px;opacity:.75;padding:24px;text-align:center}",
 		"#" + EDIT_ID + " .rcs-fe-foot{display:flex;align-items:center;gap:10px;padding:3px 10px;font-size:11px;",
 		"border-top:1px solid var(--vscode-panel-border,rgba(128,128,128,.22));opacity:.75}",
-		/* 顶部路径选择框（接管「打开文件夹 / 打开文件」） */
+		/* 顶部路径选择框（接管「打开文件夹 / 打开文件」）—— 固定浅色主题 */
 		"#" + PICK_ID + "{position:fixed;top:46px;left:50%;transform:translateX(-50%);z-index:2000;",
 		"width:min(620px,88vw);max-height:66vh;display:flex;flex-direction:column;font-size:12px;",
-		"background:var(--vscode-quickInput-background,#252526);",
-		"color:var(--vscode-quickInput-foreground,#ccc);",
-		"border:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));border-radius:6px;",
-		"box-shadow:0 8px 28px rgba(0,0,0,.5);overflow:hidden}",
+		"background:#ffffff;color:#1f2328;",
+		"border:1px solid #d0d7de;border-radius:8px;",
+		"box-shadow:0 10px 32px rgba(31,35,40,.22);overflow:hidden}",
 		"#" + PICK_ID + " .rcs-pk-head{display:flex;align-items:center;gap:8px;padding:8px 10px;",
-		"border-bottom:1px solid var(--vscode-panel-border,rgba(128,128,128,.22))}",
-		"#" + PICK_ID + " .rcs-pk-title{font-weight:600;flex:1;min-width:0}",
-		"#" + PICK_ID + " .rcs-pk-close{border:none;background:transparent;color:inherit;cursor:pointer;",
-		"font-size:13px;line-height:1;padding:3px 6px;border-radius:3px}",
-		"#" + PICK_ID + " .rcs-pk-close:hover{background:var(--vscode-toolbar-hoverBackground,rgba(90,93,94,.31))}",
+		"border-bottom:1px solid #e6e8eb;background:#f6f8fa}",
+		"#" + PICK_ID + " .rcs-pk-title{font-weight:600;flex:1;min-width:0;color:#1f2328}",
+		"#" + PICK_ID + " .rcs-pk-close{border:none;background:transparent;color:#57606a;cursor:pointer;",
+		"font-size:13px;line-height:1;padding:3px 6px;border-radius:4px}",
+		"#" + PICK_ID + " .rcs-pk-close:hover{background:#e8ebef;color:#1f2328}",
 		"#" + PICK_ID + " .rcs-pk-path{width:calc(100% - 20px);margin:8px 10px 0;padding:4px 6px;",
-		"background:var(--vscode-input-background,#3c3c3c);color:inherit;border-radius:3px;",
-		"border:1px solid var(--vscode-input-border,transparent);",
+		"background:#f6f8fa;color:#1f2328;border-radius:4px;",
+		"border:1px solid #d0d7de;",
 		"font-family:var(--vscode-editor-font-family,monospace);font-size:11px;outline:none}",
+		"#" + PICK_ID + " .rcs-pk-path:focus{border-color:#0969da;background:#ffffff}",
 		"#" + PICK_ID + " .rcs-pk-list{flex:1;min-height:0;overflow:auto;margin:6px 10px 0;padding:2px;",
-		"border:1px solid var(--vscode-panel-border,rgba(128,128,128,.22));border-radius:3px}",
+		"border:1px solid #e6e8eb;border-radius:4px;background:#ffffff}",
 		"#" + PICK_ID + " .rcs-pk-row{display:flex;align-items:center;gap:6px;height:24px;padding:0 6px;",
-		"cursor:pointer;border-radius:3px;white-space:nowrap;overflow:hidden}",
-		"#" + PICK_ID + " .rcs-pk-row:hover{background:var(--vscode-list-hoverBackground,rgba(90,93,94,.31))}",
-		"#" + PICK_ID + " .rcs-pk-row.sel{background:var(--vscode-list-activeSelectionBackground,#094771);",
-		"color:var(--vscode-list-activeSelectionForeground,#fff)}",
+		"cursor:pointer;border-radius:4px;white-space:nowrap;overflow:hidden;color:#1f2328}",
+		"#" + PICK_ID + " .rcs-pk-row:hover{background:#f0f4f8}",
+		"#" + PICK_ID + " .rcs-pk-row.sel{background:#dbeafe;color:#0b2e59}",
 		"#" + PICK_ID + " .rcs-pk-row .codicon{font-size:14px;opacity:.9}",
 		"#" + PICK_ID + " .rcs-pk-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}",
-		"#" + PICK_ID + " .rcs-pk-msg{padding:6px 10px 0;font-size:11px;opacity:.72;min-height:16px}",
-		"#" + PICK_ID + " .rcs-pk-msg.bad{color:var(--vscode-errorForeground,#f48771);opacity:1}",
+		"#" + PICK_ID + " .rcs-pk-msg{padding:6px 10px 0;font-size:11px;color:#57606a;min-height:16px}",
+		"#" + PICK_ID + " .rcs-pk-msg.bad{color:#cf222e}",
 		"#" + PICK_ID + " .rcs-pk-foot{display:flex;align-items:center;gap:8px;padding:8px 10px;",
-		"border-top:1px solid var(--vscode-panel-border,rgba(128,128,128,.22));margin-top:6px}",
+		"border-top:1px solid #e6e8eb;margin-top:6px;background:#f6f8fa}",
 		"#" + PICK_ID + " .rcs-pk-foot .sp{flex:1}",
-		"#" + PICK_ID + " .rcs-pk-btn{border:1px solid transparent;border-radius:3px;padding:4px 12px;",
-		"cursor:pointer;font-size:12px;background:var(--vscode-button-background,#0e639c);",
-		"color:var(--vscode-button-foreground,#fff)}",
-		"#" + PICK_ID + " .rcs-pk-btn.ghost{background:transparent;color:inherit;",
-		"border-color:var(--vscode-panel-border,rgba(128,128,128,.4))}",
+		"#" + PICK_ID + " .rcs-pk-btn{border:1px solid transparent;border-radius:4px;padding:4px 12px;",
+		"cursor:pointer;font-size:12px;background:#0969da;color:#ffffff}",
+		"#" + PICK_ID + " .rcs-pk-btn:hover{background:#0a5fc2}",
+		"#" + PICK_ID + " .rcs-pk-btn.ghost{background:#ffffff;color:#1f2328;border-color:#d0d7de}",
+		"#" + PICK_ID + " .rcs-pk-btn.ghost:hover{background:#f0f4f8}",
 		"#" + PICK_ID + " .rcs-pk-btn[disabled]{opacity:.5;cursor:default}",
 	].join("");
 
 	var root = null;
 	var treeEl = null;
-	var pathEl = null;
 	var nodes = {};   // path -> 行节点
 
 	/* ---------------- 目录树 ---------------- */
@@ -320,7 +319,6 @@
 				treeEl.appendChild(rowFor(it, 0));
 			});
 			say(list.length ? list.length + " 项" : "（空目录）");
-			if (pathEl) pathEl.value = state.root;
 			restoreExpand();
 		}).catch(function (e) {
 			say(e.message, true);
@@ -358,6 +356,8 @@
 		document.title = baseOf(p) + " — RustCode-Server";
 		var t = document.querySelector("#" + ROOT_ID + " .rcs-fs-title");
 		if (t) t.textContent = baseOf(p);
+		var pv = document.querySelector("#" + ROOT_ID + " .rcs-fs-pathview");
+		if (pv) { pv.textContent = p; pv.title = p; }
 		reload();
 	}
 
@@ -840,43 +840,29 @@
 		root.id = ROOT_ID;
 		root.innerHTML =
 			'<div class="rcs-fs-bar">' +
-			'  <span class="codicon codicon-remote-explorer" title="服务器文件"></span>' +
-			'  <span class="rcs-fs-title" style="font-weight:600;max-width:90px;overflow:hidden;text-overflow:ellipsis;"></span>' +
-			'  <input class="rcs-fs-path" spellcheck="false" placeholder="/home/user">' +
-			'  <button class="rcs-fs-btn" data-act="up" title="上一级">' +
-			'    <span class="codicon codicon-arrow-up"></span></button>' +
-			'  <button class="rcs-fs-btn" data-act="refresh" title="刷新">' +
-			'    <span class="codicon codicon-refresh"></span></button>' +
+			'  <span class="rcs-fs-ws">' +
+			'    <span class="codicon codicon-folder-opened"></span>' +
+			'    <span class="rcs-fs-title"></span>' +
+			'    <span class="rcs-fs-pathview"></span>' +
+			'  </span>' +
 			'  <button class="rcs-fs-btn" data-act="openfolder" title="打开文件夹（服务器）">' +
 			'    <span class="codicon codicon-folder-opened"></span></button>' +
 			'  <button class="rcs-fs-btn" data-act="openfile" title="打开文件（服务器）">' +
 			'    <span class="codicon codicon-go-to-file"></span></button>' +
 			'  <button class="rcs-fs-btn" data-act="newdir" title="新建文件夹">' +
 			'    <span class="codicon codicon-new-folder"></span></button>' +
+			'  <button class="rcs-fs-btn" data-act="refresh" title="刷新">' +
+			'    <span class="codicon codicon-refresh"></span></button>' +
 			'</div>' +
 			'<div class="rcs-fs-tree"></div>' +
 			'<div class="rcs-fs-msg"></div>';
 
 		treeEl = root.querySelector(".rcs-fs-tree");
-		pathEl = root.querySelector(".rcs-fs-path");
-
-		pathEl.addEventListener("keydown", function (ev) {
-			if (ev.key !== "Enter") return;
-			var v = this.value.trim();
-			if (!v) return;
-			get("stat", { path: v }).then(function (data) {
-				if (data.dir) setRoot(data.path);
-				else openFile(data.path);
-			}).catch(function (e) {
-				say(e.message, true);
-			});
-		});
 
 		root.addEventListener("click", function (ev) {
 			var btn = ev.target.closest("[data-act]");
 			if (!btn) return;
 			var act = btn.dataset.act;
-			if (act === "up") setRoot(parentOf(state.root));
 			if (act === "refresh") reload();
 			if (act === "openfolder") showPicker("dir");
 			if (act === "openfile") showPicker("file");

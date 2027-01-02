@@ -21,7 +21,7 @@ use std::time::Duration;
 use json::Json;
 use log::Logger;
 
-const VERSION: &str = "2.2.0";
+const VERSION: &str = "2.3.0";
 
 struct Config {
     rust_host: String,
@@ -40,6 +40,8 @@ struct Config {
     /// loopback / lan / any：控制是否允许绑定非回环地址。
     access_mode: String,
     log_path: String,
+    /// 桌面模式（--desktop）：首页改为桌面面板 desktop.html，IDE 走 /ide.html
+    desktop: bool,
 }
 
 impl Config {
@@ -51,6 +53,7 @@ impl Config {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut config_path = String::from("config/rustcode.json");
+    let mut desktop_mode = false;
     let mut i = 1;
     while i < args.len() {
         if (args[i] == "-config" || args[i] == "--config") && i + 1 < args.len() {
@@ -58,16 +61,25 @@ fn main() {
             i += 2;
             continue;
         }
+        if args[i] == "-desktop" || args[i] == "--desktop" {
+            desktop_mode = true;
+            i += 1;
+            continue;
+        }
         i += 1;
     }
 
-    let cfg = match load_config(&config_path) {
+    let mut cfg = match load_config(&config_path) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[rustcode-server] 读取配置失败: {}", e);
             std::process::exit(2);
         }
     };
+    cfg.desktop = desktop_mode;
+    if desktop_mode {
+        eprintln!("[rustcode-server] 桌面模式已开启：首页为桌面面板 desktop.html，IDE 走 /ide.html");
+    }
 
     let logger = match Logger::new(&cfg.log_path) {
         Ok(l) => Arc::new(l),
@@ -358,6 +370,7 @@ fn load_config(path: &str) -> Result<Config, String> {
         allow_insecure_lan,
         access_mode,
         log_path: format!("{}/rustcode-server.log", log_path),
+        desktop: false,
     })
 }
 
@@ -455,11 +468,40 @@ fn handle_connection(
         }
     }
 
-    if path == "/" || path == "/index.html" {
+    // 桌面模式：/ 返回桌面面板 desktop.html；IDE 本体走 /ide.html
+    let index_request = path == "/" || path == "/index.html";
+    let ide_request = path == "/ide.html" || path == "/ide";
+    if index_request || ide_request {
+        extra.push(("Cache-Control".to_string(), "no-store".to_string()));
+        if index_request && cfg.desktop {
+            let panel = root.join("desktop.html");
+            match fs::read(&panel) {
+                Ok(body) => {
+                    return http::write_response(
+                        &mut stream,
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        &body,
+                        &extra,
+                        head_only,
+                    );
+                }
+                Err(e) => {
+                    let body = http::error_page(&format!("读取 desktop.html 失败: {}", e));
+                    return http::write_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "text/html; charset=utf-8",
+                        body.as_bytes(),
+                        &extra,
+                        head_only,
+                    );
+                }
+            }
+        }
         let template = root.join("index.html");
         match http::render_index(&template, &workbench_config_json()) {
             Ok(body) => {
-                extra.push(("Cache-Control".to_string(), "no-store".to_string()));
                 return http::write_response(
                     &mut stream,
                     "200 OK",

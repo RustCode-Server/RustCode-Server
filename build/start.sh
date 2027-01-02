@@ -12,4 +12,4 @@ cd "$ROOT"
 }
 
 mkdir -p "$ROOT/logs"
-exec "$ROOT/dist/rustcode-go" -config "$ROOT/config/rustcode.json"
+exec "$ROOT/dist/rustcode-go" -config "$ROOT/config/rustcode.json" "$@"

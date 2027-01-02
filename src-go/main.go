@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "2.2.0"
+const version = "2.3.0"
 
 var runtimeGOOS = runtime.GOOS
 
@@ -40,6 +40,7 @@ type readyInfo struct {
 
 func main() {
 	configPath := flag.String("config", filepath.Join("config", "rustcode.json"), "配置文件路径（相对项目根目录）")
+	desktopMode := flag.Bool("desktop", false, "桌面模式：首页改为桌面面板（开始菜单 / 任务栏 / 窗口化 IDE）")
 	flag.Parse()
 
 	cfg, err := LoadConfig(*configPath)
@@ -56,6 +57,9 @@ func main() {
 	defer closeLog()
 
 	logger.Printf("RustCode-Server Go 侧启动，版本 %s，平台 %s", version, runtimeGOOS)
+	if *desktopMode {
+		logger.Printf("桌面模式（--desktop）已开启：首页为桌面面板，IDE 以窗口形式打开")
+	}
 	if IsAndroid() {
 		logger.Printf("检测到 Android 环境：shell 将按兜底链选择（Termux / $SHELL / /system/bin/sh）")
 	}
@@ -71,7 +75,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	rustCmd, ready, err := startRustBackend(ctx, cfg, root, *configPath, logger)
+	rustCmd, ready, err := startRustBackend(ctx, cfg, root, *configPath, *desktopMode, logger)
 	if err != nil {
 		logger.Fatalf("启动 Rust 后端失败: %v", err)
 	}
@@ -149,7 +153,7 @@ func checkEnvironment(cfg Config, root string, logger *log.Logger) error {
 }
 
 // startRustBackend 启动 Rust 静态服务并等待它就绪。
-func startRustBackend(ctx context.Context, cfg Config, root, configPath string, logger *log.Logger) (*exec.Cmd, readyInfo, error) {
+func startRustBackend(ctx context.Context, cfg Config, root, configPath string, desktop bool, logger *log.Logger) (*exec.Cmd, readyInfo, error) {
 	var ready readyInfo
 
 	bin := filepath.Join(root, cfg.Backend.Binary)
@@ -159,6 +163,9 @@ func startRustBackend(ctx context.Context, cfg Config, root, configPath string, 
 
 	args := append([]string{}, cfg.Backend.Args...)
 	args = append(args, "-config", configPath)
+	if desktop {
+		args = append(args, "-desktop")
+	}
 
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = root

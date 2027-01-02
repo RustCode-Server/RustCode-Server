@@ -44,6 +44,8 @@
 	<script type="module" src="./out/nls.messages.js"></script>
 	<!-- attempt to load NLS messages in case non-english -->
 	<script type="module" src="./out/nls.messages.js"></script>
+	<!-- 界面语言：选简体中文时先把内建界面（菜单/设置/命令）文案表原地换成中文，再启动 workbench -->
+	<script type="module" src="./rustcode/rustcode-nls-boot.js"></script>
 	<script type="module">
 		import init from './workbench.js';
 		init();

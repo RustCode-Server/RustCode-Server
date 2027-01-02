@@ -4,12 +4,13 @@
  * 界面语言。默认英文；设置页顶部切换，覆盖世界上所有 ISO 639-1 语言：
  * 中文分简体 / 繁体，英文分美式 / 英式，其余按地区分组，列表可搜索。
  *
- * 译文范围说清楚：本文件自带 简体中文（原文）、繁体中文（运行时简繁转换）、
- * English 三套文案；其他语言目前只进选项、只显示该语言自己的名字，
- * 界面文案回退英文，设置里会直接标出来，不假装已经翻译。
- *
- * 本开关只作用于本项目自研界面（源代码管理视图、克隆/检出对话框、欢迎页入口、
- * 彩蛋小游戏）；VS Code 原版 shell 与第三方扩展跟随各自的语言包，不受影响。
+ * 覆盖范围：
+ *   - 自研界面（源代码管理视图、文件管理器、克隆/检出对话框、欢迎页入口、彩蛋小游戏）：
+ *     原文是中文，繁体走简繁转换，英文走 RULES 词典。
+ *   - 编辑器外壳（菜单、命令、设置、侧栏等 VS Code 原生界面）：
+ *     简体中文用 rustcode/nls-zh.json 把内建文案表整套换成中文，英文是原文。
+ * 切换语言全部原地重绘，不刷新页面、不重载 workbench（保持 SPA 状态）。
+ * 其他没有译文的小语种只进选项，文案回退英文，设置里会直接标出来。
  */
 (function () {
 	'use strict';
@@ -56,9 +57,16 @@
 		code = 'en';
 	}
 
-	var isZhS = code === 'zh-Hans';
-	var isZhT = code === 'zh-Hant';
-	var isEnglish = code === 'en' || code === 'en-GB';
+	var isZhS = false;
+	var isZhT = false;
+	var isEnglish = false;
+
+	function syncFlags() {
+		isZhS = code === 'zh-Hans';
+		isZhT = code === 'zh-Hant';
+		isEnglish = code === 'en' || code === 'en-GB';
+	}
+	syncFlags();
 
 	/* -------- 中文 → 英文：长句在前，短词在后，按顺序逐条替换 -------- */
 	var RULES = [
@@ -232,7 +240,7 @@
 		return out;
 	}
 
-	// 当前语言下的文本转换：简体原样，繁体转繁，其余走英文
+	// 自研界面：中文原文 → 当前语言
 	function tr(text) {
 		if (!text) return text;
 		if (isZhS) return text;
@@ -240,42 +248,185 @@
 		return trEn(text);
 	}
 
-	function trAttr(node) {
-		var names = ['title', 'placeholder', 'aria-label'];
-		for (var i = 0; i < names.length; i++) {
-			var v = node.getAttribute ? node.getAttribute(names[i]) : null;
-			if (!v) continue;
-			var n = tr(v);
-			if (n !== v) node.setAttribute(names[i], n);
+	/* -------- 内建界面英文 ↔ 中文对照（来自 nls-zh.json + 内建英文表） -------- */
+	var dictEn2Zh = null;
+	var dictZh2En = null;
+
+	function buildDict() {
+		if (dictEn2Zh) return;
+		var en = globalThis.__RCS_NLS_EN;
+		var pairs = globalThis.__RCS_NLS_ZH;
+		if (!en || !pairs) return;
+		dictEn2Zh = {};
+		dictZh2En = {};
+		for (var i = 0; i < pairs.length; i++) {
+			var idx = pairs[i][0], zh = pairs[i][1], src = en[idx];
+			if (typeof src !== 'string' || !src || typeof zh !== 'string' || !zh) continue;
+			if (dictEn2Zh[src] === undefined) dictEn2Zh[src] = zh;
+			if (dictZh2En[zh] === undefined) dictZh2En[zh] = src;
 		}
 	}
 
+	function hasHan(str) {
+		return /[\u4e00-\u9fff]/.test(str);
+	}
+
+	// 任意原文（自研文案是中文，内建文案是英文）→ 当前语言下应显示的文本
+	function render(src) {
+		if (!src) return src;
+		if (!hasHan(src)) {
+			if (!isZhS) return src;
+			buildDict();
+			var k = src.trim();
+			var z = dictEn2Zh ? dictEn2Zh[k] : null;
+			return z ? src.split(k).join(z) : src;
+		}
+		if (isZhS) return src;
+		if (isZhT) return hant(src);
+		var en = trEn(src);
+		if (hasHan(en)) {
+			buildDict();
+			var k2 = en.trim();
+			var e = dictZh2En ? dictZh2En[k2] : null;
+			if (e) en = en.split(k2).join(e);
+		}
+		return en;
+	}
+
+	/* -------- DOM 走查：登记原文，按当前语言重绘 -------- */
 	var SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1 };
+	var ATTRS = ['title', 'placeholder', 'aria-label'];
+	var origText = new WeakMap();
+	var origAttr = new WeakMap();
+	var lastSet = new WeakMap();
+	var seenNodes = new Set();
+
+	function skippedEl(el) {
+		if (!el || el.nodeType !== 1 || !el.classList) return false;
+		return el.classList.contains('rcs-lang-section') || el.classList.contains('monaco-editor') ||
+			el.classList.contains('view-lines') || el.classList.contains('terminal') ||
+			el.classList.contains('xterm') || el.classList.contains('rcs-fs-edit');
+	}
+
+	function applyText(node) {
+		if (!node || node.nodeType !== 3) return;
+		var parent = node.parentNode;
+		if (!parent || SKIP[parent.nodeName] || skippedEl(parent)) return;
+		var src = origText.get(node);
+		if (src === undefined) {
+			src = node.nodeValue;
+			origText.set(node, src);
+		}
+		var out = render(src);
+		if (out !== node.nodeValue) {
+			lastSet.set(node, out);
+			node.nodeValue = out;
+		}
+		seenNodes.add(node);
+	}
+
+	function applyAttr(node) {
+		if (!node || node.nodeType !== 1) return;
+		for (var i = 0; i < ATTRS.length; i++) {
+			var name = ATTRS[i];
+			var cur = node.getAttribute(name);
+			if (!cur) continue;
+			var rec = origAttr.get(node);
+			if (!rec) {
+				rec = {};
+				origAttr.set(node, rec);
+			}
+			var base = rec[name];
+			if (base === undefined) {
+				base = cur;
+				rec[name] = base;
+			} else if (cur !== render(base)) {
+				rec[name] = cur;
+				base = cur;
+			}
+			var want = render(base);
+			if (want !== cur) node.setAttribute(name, want);
+		}
+	}
 
 	function walk(node) {
 		if (!node) return;
 		if (node.nodeType === 3) {
-			var parent = node.parentNode;
-			if (parent && !SKIP[parent.nodeName] && parent.className !== 'rcs-lang-section') {
-				var t = tr(node.nodeValue);
-				if (t !== node.nodeValue) node.nodeValue = t;
-			}
+			applyText(node);
 			return;
 		}
 		if (node.nodeType !== 1) return;
 		if (SKIP[node.nodeName]) {
 			// 文本框自身的 placeholder / title 还是要翻，只是不进去翻它的内容
-			if (node.nodeName === 'TEXTAREA' || node.nodeName === 'INPUT') trAttr(node);
+			if (node.nodeName === 'TEXTAREA' || node.nodeName === 'INPUT') applyAttr(node);
 			return;
 		}
-		if (node.classList && node.classList.contains('rcs-lang-section')) return;
-		// 用户的代码、终端输出、diff 视图不碰，免得把文件内容改了
-		if (node.classList && (node.classList.contains('monaco-editor') || node.classList.contains('view-lines') ||
-			node.classList.contains('terminal') || node.classList.contains('xterm'))) {
-			return;
-		}
-		trAttr(node);
+		if (skippedEl(node)) return;
+		applyAttr(node);
 		for (var c = node.firstChild; c; c = c.nextSibling) walk(c);
+	}
+
+	function redrawAll() {
+		seenNodes.forEach(function (node) {
+			if (!node.isConnected) {
+				seenNodes.delete(node);
+				return;
+			}
+			var out = render(origText.get(node) || '');
+			if (out !== node.nodeValue) {
+				lastSet.set(node, out);
+				node.nodeValue = out;
+			}
+		});
+		if (document.body) walk(document.body);
+	}
+
+	/* -------- 内建界面的文案表：原地切换英文 / 中文 -------- */
+	function applyNative() {
+		var arr = globalThis._VSCODE_NLS_MESSAGES;
+		var en = globalThis.__RCS_NLS_EN;
+		if (!arr || !en) return;
+		var i;
+		for (i = 0; i < en.length; i++) arr[i] = en[i];
+		if (isZhS && globalThis.__RCS_NLS_ZH) {
+			var pairs = globalThis.__RCS_NLS_ZH;
+			for (i = 0; i < pairs.length; i++) {
+				var idx = pairs[i][0];
+				if (idx >= 0 && idx < arr.length) arr[idx] = pairs[i][1];
+			}
+		}
+	}
+
+	function loadZh() {
+		if (globalThis.__RCS_NLS_ZH) return Promise.resolve(true);
+		return fetch('./rustcode/nls-zh.json', { cache: 'force-cache' })
+			.then(function (r) { return r.json(); })
+			.then(function (pairs) {
+				if (!Array.isArray(pairs)) return false;
+				globalThis.__RCS_NLS_ZH = pairs;
+				dictEn2Zh = null;
+				dictZh2En = null;
+				return true;
+			})
+			.catch(function () { return false; });
+	}
+
+	function setLang(value) {
+		code = norm(value);
+		try { localStorage.setItem(KEY, code); } catch (e) { /* 隐私模式 */ }
+		syncFlags();
+		try { document.documentElement.lang = code; } catch (e) { /* 忽略 */ }
+
+		function finish() {
+			applyNative();
+			var old = document.querySelector('.rcs-lang-section');
+			if (old) old.remove();
+			redrawAll();
+			injectSettings();
+			try { window.dispatchEvent(new CustomEvent('rcs:lang', { detail: { lang: code } })); } catch (e) { /* 旧内核 */ }
+		}
+		if (isZhS && !globalThis.__RCS_NLS_ZH) loadZh().then(finish);
+		else finish();
 	}
 
 	/* -------- 语言名 -------- */
@@ -399,24 +550,24 @@
 
 	function descText() {
 		if (isZhS) {
-			return '作用于 RustCode-Server 自己的界面：源代码管理视图、克隆 / 检出对话框、欢迎页入口和小游戏。' +
-				'语言列表按 ISO 639-1 全量收录（185 项），中文分简体 / 繁体、英文分美式 / 英式。' +
-				'第三方扩展跟随各自的语言包，编辑器外壳跟随构建时的语言。';
+			return '作用于整个界面：RustCode-Server 自研界面 + 编辑器外壳（菜单、命令、设置、侧栏）。' +
+				'简体中文与英文互切实时生效、不刷新页面；繁体中文实时转换自研界面文案，外壳暂为英文。' +
+				'语言列表按 ISO 639-1 全量收录（185 项）；没有译文的小语种文案回退英文。';
 		}
 		if (isZhT) {
-			return '作用於 RustCode-Server 自己的介面：原始碼管理視圖、克隆 / 檢出對話框、歡迎頁入口和小遊戲。' +
-				'語言列表按 ISO 639-1 全量收錄（185 項），中文分簡體 / 繁體、英文分美式 / 英式。' +
-				'第三方擴展跟隨各自的語言包，編輯器外殼跟隨構建時的語言。';
+			return '作用於整個介面：RustCode-Server 自研介面 + 編輯器外殼（選單、命令、設定、側欄）。' +
+				'簡體中文與英文互切換即時生效、不重新整理頁面；繁體中文即時轉換自研介面文案，外殼暫為英文。' +
+				'語言列表按 ISO 639-1 全量收錄（185 項）；沒有譯文的小語種文案回退英文。';
 		}
-		return 'Applies to the RustCode-Server UI: source control view, clone / checkout dialog, welcome page entries and the mini game. ' +
-			'All ISO 639-1 languages are listed (185 entries), with Simplified / Traditional Chinese and US / UK English as variants. ' +
-			'Third-party extensions keep the language of their own language packs, and the editor shell follows the build.';
+		return 'Applies to the whole interface: the RustCode-Server UI plus the editor shell (menus, commands, settings, sidebar). ' +
+			'Simplified Chinese and English switch in place without reloading the page; Traditional Chinese converts the RustCode-Server strings, the shell stays English for now. ' +
+			'All ISO 639-1 languages are listed (185 entries); languages without a translation fall back to English.';
 	}
 
 	function noteText() {
 		if (SUPPORTED[code]) {
-			if (isZhT) return '繁體中文：介面文案由簡體即時轉換，個別詞以繁體用語為準。';
-			if (isZhS) return '简体中文：界面文案即原文。';
+			if (isZhT) return '繁體中文：自研介面文案由簡體即時轉換，編輯器外殼暫為英文。';
+			if (isZhS) return '简体中文：已即时切换为中文（含编辑器外壳），个别动态拼接的字符串可能仍是英文。';
 			if (code === 'en-GB') return 'English (UK): this project’s own strings have no US/UK spelling differences, so the text matches English (US).';
 			return 'English (US): default language of this interface.';
 		}
@@ -425,7 +576,7 @@
 		return 'No translation for ' + n + ' yet — this UI falls back to English until it is translated.';
 	}
 
-function seniorText() {
+	function seniorText() {
 	if (isZhS) return '老年程序员模式：显示按钮和状态文字，默认只显示图标。';
 	if (isZhT) return '高齡程式員模式：顯示按鈕和狀態文字，預設只顯示圖示。';
 	return 'Senior Programmer Mode: show button and status text. Off = icons only.';
@@ -476,8 +627,7 @@ function injectSettings() {
 		});
 		sel.addEventListener('change', function () {
 			if (!sel.value) return;
-			try { localStorage.setItem(KEY, sel.value); } catch (e) { /* 隐私模式 */ }
-			location.reload();
+			setLang(sel.value);
 		});
 	}
 
@@ -489,11 +639,16 @@ function injectSettings() {
 		scheduled = false;
 		var list = pending || [];
 		pending = null;
-		for (var i = 0; i < list.length; i++) walk(list[i]);
+		for (var i = 0; i < list.length; i++) {
+			var n = list[i];
+			if (!n) continue;
+			if (n.nodeType === 3) applyText(n);
+			else walk(n);
+		}
+		injectSettings();
 	}
 
 	function schedule(node) {
-		if (isZhS) return;
 		if (!pending) pending = [];
 		pending.push(node || document.body);
 		if (!scheduled) {
@@ -502,47 +657,52 @@ function injectSettings() {
 		}
 	}
 
+	function onRecords(records) {
+		for (var i = 0; i < records.length; i++) {
+			var r = records[i];
+			if (r.type === 'characterData') {
+				var t = r.target;
+				if (lastSet.get(t) === t.nodeValue) continue; // 自己刚写进去的
+				if (origText.get(t) !== t.nodeValue) origText.set(t, t.nodeValue); // 应用改了内容，当新原文
+				schedule(t);
+			} else if (r.type === 'childList') {
+				for (var j = 0; j < r.addedNodes.length; j++) schedule(r.addedNodes[j]);
+			} else {
+				schedule(r.target);
+			}
+		}
+		injectSettings();
+	}
+
 	window.RCSLang = {
 		get lang() {
 			return code;
 		},
-		en: isEnglish,
-		zh: isZhS,
-		hant: isZhT,
-		fallback: !SUPPORTED[code],
-		set: function (value) {
-			try { localStorage.setItem(KEY, norm(value)); } catch (e) { /* 隐私模式 */ }
-			location.reload();
+		get en() {
+			return isEnglish;
 		},
+		get zh() {
+			return isZhS;
+		},
+		get hant() {
+			return isZhT;
+		},
+		get fallback() {
+			return !SUPPORTED[code];
+		},
+		set: setLang,
 		translate: tr,
 		refresh: function () {
-			if (!isZhS) {
-				pending = null;
-				walk(document.body);
-			}
+			redrawAll();
 			injectSettings();
 		},
 	};
 
 	function boot() {
-		if (!isZhS) walk(document.body);
+		walk(document.body);
 		injectSettings();
 
-		var mo = new MutationObserver(function (records) {
-			if (!isZhS) {
-				for (var i = 0; i < records.length; i++) {
-					var r = records[i];
-					if (r.type === 'childList') {
-						for (var j = 0; j < r.addedNodes.length; j++) schedule(r.addedNodes[j]);
-					} else if (r.type === 'characterData') {
-						schedule(r.target);
-					} else {
-						schedule(r.target);
-					}
-				}
-			}
-			injectSettings();
-		});
+		var mo = new MutationObserver(onRecords);
 		mo.observe(document.body, {
 			childList: true,
 			subtree: true,

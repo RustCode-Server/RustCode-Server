@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>RustCode 桌面</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" href="./favicon.ico">
+<link rel="stylesheet" href="./rustcode/xterm.css">
+<style>
+	:root { --rcs-panel-h: 46px; }
+	html, body { margin: 0; height: 100%; overflow: hidden; }
+	body {
+		font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+		font-size: 13px; color: #1f2328;
+		-webkit-user-select: none; user-select: none;
+		background:
+			radial-gradient(1100px 640px at 12% -12%, #ffffff 0%, rgba(255,255,255,0) 60%),
+			radial-gradient(900px 620px at 108% 110%, #dce8fa 0%, rgba(220,232,250,0) 62%),
+			linear-gradient(155deg, #eef4fc 0%, #e3ecf8 48%, #d8e4f4 100%);
+	}
+	#rcs-desk-veil {
+		position: fixed; inset: 0; pointer-events: none;
+		background:
+			radial-gradient(520px 220px at 78% 16%, rgba(255,255,255,.9), rgba(255,255,255,0) 70%),
+			radial-gradient(700px 320px at 22% 86%, rgba(190,214,246,.5), rgba(190,214,246,0) 70%);
+	}
+
+	/* ---------- 桌面图标 ---------- */
+	#rcs-desk-icons { position: fixed; left: 18px; top: 18px; display: flex; flex-direction: column; gap: 10px; z-index: 1; }
+	.rcs-desk-ic {
+		width: 84px; padding: 8px 4px 6px; border-radius: 8px; border: 1px solid transparent;
+		display: flex; flex-direction: column; align-items: center; gap: 6px; cursor: pointer;
+		background: transparent; transition: background .12s ease;
+	}
+	.rcs-desk-ic:hover { background: rgba(255,255,255,.72); border-color: #d5dfeb; }
+	.rcs-desk-ic svg { width: 38px; height: 38px; filter: drop-shadow(0 3px 6px rgba(31,35,40,.16)); }
+	.rcs-desk-ic span { font-size: 12px; line-height: 1.25; text-align: center; color: #25303c; text-shadow: 0 1px 0 rgba(255,255,255,.85); }
+
+	/* ---------- 窗口 ---------- */
+	.rcs-win {
+		position: absolute; display: flex; flex-direction: column;
+		min-width: 360px; min-height: 220px;
+		background: #ffffff; border: 1px solid #ccd6e2; border-radius: 10px;
+		box-shadow: 0 18px 48px rgba(31,35,40,.22), 0 2px 6px rgba(31,35,40,.08);
+		overflow: hidden; z-index: 10;
+	}
+	.rcs-win.max { border-radius: 0; }
+	.rcs-win.min { display: none; }
+	.rcs-win.dim { box-shadow: 0 10px 26px rgba(31,35,40,.16), 0 1px 4px rgba(31,35,40,.06); }
+	.rcs-win-title {
+		height: 34px; flex: none; display: flex; align-items: center; gap: 8px;
+		padding: 0 6px 0 10px; background: #f3f6fa; border-bottom: 1px solid #e2e8f0;
+		cursor: default; touch-action: none;
+	}
+	.rcs-win-ic { width: 15px; height: 15px; flex: none; opacity: .9; }
+	.rcs-win-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; font-size: 12.5px; color: #30363d; }
+	.rcs-wbtn {
+		width: 30px; height: 25px; flex: none; border: none; background: transparent; border-radius: 6px;
+		cursor: pointer; color: #57606a; display: inline-flex; align-items: center; justify-content: center;
+		font-size: 13px; line-height: 1; padding: 0;
+	}
+	.rcs-wbtn:hover { background: #e3e9f0; color: #1f2328; }
+	.rcs-wbtn.close:hover { background: #e81123; color: #ffffff; }
+	.rcs-win-body { flex: 1; min-height: 0; position: relative; background: #ffffff; overflow: hidden; }
+	.rcs-win-body iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+	.rcs-grip {
+		position: absolute; right: 0; bottom: 0; width: 15px; height: 15px; cursor: nwse-resize; z-index: 6;
+		background:
+			linear-gradient(135deg, transparent 0 52%, #bcc8d6 52% 60%, transparent 60% 70%, #bcc8d6 70% 78%, transparent 78% 88%, #bcc8d6 88% 96%, transparent 96%);
+		touch-action: none;
+	}
+
+	/* ---------- 关于 ---------- */
+	.rcs-about { padding: 18px 20px; line-height: 1.7; color: #30363d; overflow: auto; height: 100%; box-sizing: border-box; }
+	.rcs-about h1 { margin: 0 0 4px; font-size: 17px; color: #1f2328; }
+	.rcs-about .ver { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; background: #e7f0fd; color: #0b57c2; margin-left: 6px; vertical-align: 3px; }
+	.rcs-about ul { margin: 8px 0 0; padding-left: 18px; }
+	.rcs-about code { background: #f1f4f8; padding: 1px 5px; border-radius: 4px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+
+	/* ---------- 底部面板 ---------- */
+	#rcs-panel {
+		position: fixed; left: 0; right: 0; bottom: 0; height: var(--rcs-panel-h); z-index: 9000;
+		display: flex; align-items: center; gap: 6px; padding: 0 10px; box-sizing: border-box;
+		background: rgba(255,255,255,.86); backdrop-filter: blur(16px) saturate(1.5); -webkit-backdrop-filter: blur(16px) saturate(1.5);
+		border-top: 1px solid #d7e0ea; box-shadow: 0 -6px 18px rgba(31,35,40,.08);
+	}
+	#rcs-start {
+		height: 34px; padding: 0 12px 0 9px; border-radius: 8px; border: 1px solid transparent; cursor: pointer;
+		display: inline-flex; align-items: center; gap: 7px; background: transparent; color: #1f2328; font: inherit; font-weight: 600;
+	}
+	#rcs-start:hover, #rcs-start.on { background: #e8f0fb; border-color: #c9dcf5; }
+	#rcs-start svg { width: 18px; height: 18px; }
+	.rcs-tasks { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; overflow: hidden; }
+	.rcs-task {
+		max-width: 190px; height: 34px; padding: 0 10px; border-radius: 8px; cursor: pointer;
+		display: inline-flex; align-items: center; gap: 6px; border: 1px solid transparent; background: transparent;
+		color: #2b3440; font: inherit; position: relative; white-space: nowrap; overflow: hidden;
+	}
+	.rcs-task svg { width: 15px; height: 15px; flex: none; }
+	.rcs-task .tx { overflow: hidden; text-overflow: ellipsis; }
+	.rcs-task:hover { background: #edf3fb; }
+	.rcs-task.active { background: #e2eefc; border-color: #c3d8f4; }
+	.rcs-task.active::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: 2px; height: 2px; border-radius: 2px; background: #0969da; }
+	.rcs-tray { flex: none; display: flex; align-items: center; gap: 6px; }
+	.rcs-tray-btn {
+		height: 32px; width: 32px; border-radius: 8px; border: 1px solid transparent; background: transparent;
+		cursor: pointer; display: inline-flex; align-items: center; justify-content: center; color: #42505f; padding: 0;
+	}
+	.rcs-tray-btn:hover { background: #edf3fb; border-color: #d5e2f3; }
+	.rcs-tray-btn svg { width: 16px; height: 16px; }
+	#rcs-clock { text-align: right; line-height: 1.15; padding: 0 4px; cursor: default; }
+	#rcs-clock .t { font-size: 13px; font-weight: 600; color: #1f2328; }
+	#rcs-clock .d { font-size: 11px; color: #5b6774; }
+
+	/* ---------- 开始菜单 ---------- */
+	#rcs-startmenu {
+		position: fixed; left: 10px; bottom: calc(var(--rcs-panel-h) + 8px); width: 348px; z-index: 9100;
+		background: rgba(255,255,255,.96); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+		border: 1px solid #d5dee9; border-radius: 12px; box-shadow: 0 22px 54px rgba(31,35,40,.24), 0 2px 8px rgba(31,35,40,.08);
+		padding: 12px; box-sizing: border-box; display: none;
+	}
+	#rcs-startmenu.on { display: block; }
+	.rcs-sm-search {
+		width: 100%; box-sizing: border-box; height: 32px; padding: 0 10px; margin-bottom: 10px;
+		border-radius: 8px; border: 1px solid #d5dee9; background: #f6f8fb; color: #1f2328; font: inherit; outline: none;
+		-webkit-user-select: text; user-select: text;
+	}
+	.rcs-sm-search:focus { border-color: #0969da; background: #ffffff; }
+	.rcs-sm-h { font-size: 11px; color: #6b7785; margin: 8px 4px 6px; letter-spacing: .04em; }
+	.rcs-sm-app {
+		display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; padding: 8px 9px;
+		border: 1px solid transparent; border-radius: 9px; cursor: pointer; background: transparent; color: inherit;
+		font: inherit; text-align: left;
+	}
+	.rcs-sm-app:hover { background: #eaf2fc; border-color: #cfe0f5; }
+	.rcs-sm-app svg { width: 24px; height: 24px; flex: none; }
+	.rcs-sm-app .nm { font-weight: 600; font-size: 13px; color: #1f2328; }
+	.rcs-sm-app .ds { font-size: 11.5px; color: #5b6774; margin-top: 1px; }
+	.rcs-sm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
+	.rcs-sm-tile {
+		display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; cursor: pointer;
+		border: 1px solid #e2e8f0; background: #f8fafc; color: #25303c; font: inherit; font-size: 12.5px;
+	}
+	.rcs-sm-tile:hover { background: #eaf2fc; border-color: #cfe0f5; }
+	.rcs-sm-tile svg { width: 16px; height: 16px; flex: none; }
+	#rcs-panel-boot { position: fixed; inset: 0; z-index: 99999; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; background: linear-gradient(155deg,#eef4fc,#dbe6f6); color: #33404e; transition: opacity .35s ease; }
+	#rcs-panel-boot.gone { opacity: 0; pointer-events: none; }
+	#rcs-panel-boot .ring { width: 34px; height: 34px; border-radius: 50%; border: 3px solid #c6d6ea; border-top-color: #0969da; animation: rcspin .9s linear infinite; }
+	@keyframes rcspin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<div id="rcs-desk-veil"></div>
+<div id="rcs-desk-icons"></div>
+<div id="rcs-panel"></div>
+<div id="rcs-startmenu"></div>
+<div id="rcs-panel-boot"><div class="ring"></div><div>正在启动 RustCode 桌面…</div></div>
+<script src="./rustcode/xterm.js"></script>
+<script src="./rustcode/rustcode-desktop.js"></script>
+</body>
+</html>

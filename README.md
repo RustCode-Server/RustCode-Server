@@ -120,6 +120,21 @@ pty WebSocket 监听于 ws://127.0.0.1:8766/pty
 
 用浏览器打开该地址即可。**必须带 `?token=`**，否则返回 403；首次访问会写入 `rustcode_token` Cookie，后续静态资源与 `/ws/pty` 依赖该 Cookie。
 
+### 桌面模式（`--desktop`）
+
+```bash
+./start.sh --desktop        # 分发包内；源码树用 ./build/start.sh --desktop
+```
+
+加 `--desktop` 后首页 `/` 变成一张桌面面板（`vscweb/desktop.html`），IDE 本体改由 `/ide.html` 提供，在桌面里以窗口打开：
+
+- 底部面板：开始菜单（搜索应用 / 全屏 / 重载）、窗口任务条、时钟与日期
+- 窗口：拖标题栏移动、双击标题栏最大化 / 还原、右下角拖拽缩放、最小化到任务栏
+- 应用：RustCode-Server IDE（同源 iframe 载入 `/ide.html`）、终端（xterm.js + 服务端 `/ws/pty`）、关于
+- 不加 `--desktop` 时行为与之前完全一致：首页直接是 IDE
+
+Windows 下 `start.bat --desktop` 同理。
+
 ## 网络访问（内网 / 公网）
 
 由 `config/rustcode.json` 的 `network.mode` 控制，启动时由 Rust 校验：
