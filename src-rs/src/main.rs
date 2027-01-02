@@ -72,19 +72,19 @@ fn main() {
     let mut cfg = match load_config(&config_path) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("[rustcode-server] failed to read config: {}", e);
+            eprintln!("[rustcode-server] 读取配置失败: {}", e);
             std::process::exit(2);
         }
     };
     cfg.desktop = desktop_mode;
     if desktop_mode {
-        eprintln!("[rustcode-server] desktop mode enabled: / serves the desktop panel (desktop.html), IDE is at /ide.html");
+        eprintln!("[rustcode-server] 桌面模式已开启：首页为桌面面板 desktop.html，IDE 走 /ide.html");
     }
 
     let logger = match Logger::new(&cfg.log_path) {
         Ok(l) => Arc::new(l),
         Err(e) => {
-            eprintln!("[rustcode-server] failed to open log file: {}", e);
+            eprintln!("[rustcode-server] 打开日志失败: {}", e);
             std::process::exit(2);
         }
     };
@@ -94,7 +94,7 @@ fn main() {
         "loopback" => {
             if !is_loopback(&cfg.rust_host) {
                 logger.log(&format!(
-                    "refusing to start: with network.mode=loopback, rust.host must be a loopback address (got {})",
+                    "拒绝启动：network.mode=loopback 时 rust.host 必须是回环地址，当前为 {}",
                     cfg.rust_host
                 ));
                 std::process::exit(2);
@@ -102,24 +102,24 @@ fn main() {
         }
         "lan" | "any" => {
             if !cfg.token_enabled && !cfg.allow_insecure_lan {
-                logger.log("refusing to start: security.token must be enabled when listening beyond loopback");
-                logger.log("to intentionally serve the LAN without a token, add \"allow_insecure_lan\": true under security");
+                logger.log("拒绝启动：对外开放访问时必须启用 security.token");
+                logger.log("确实要无令牌开放内网，请在 security 里加 \"allow_insecure_lan\": true");
                 std::process::exit(2);
             }
             if !cfg.token_enabled {
-                logger.log("warning: security.token=false and allow_insecure_lan=true — anyone on the same network can open the IDE");
+                logger.log("警告：security.token=false 且 allow_insecure_lan=true —— 同网段任何人都能直接打开 IDE");
             }
             if cfg.token_fixed.is_some() {
-                logger.log("note: using the fixed token from config (security.fixed_token); the URL can be bookmarked");
+                logger.log("提示：使用配置里的固定令牌（security.fixed_token），地址可长期收藏");
             }
             logger.log(&format!(
-                "warning: network.mode={} is enabled, bound to {} — anyone on the network with the token can open this page",
+                "警告：network.mode={} 已开启，绑定 {} —— 同一网络内知道令牌的人都能访问该页面",
                 cfg.access_mode, cfg.rust_host
             ));
         }
         other => {
             logger.log(&format!(
-                "refusing to start: unknown network.mode={} (supported: loopback / lan / any)",
+                "拒绝启动：未知的 network.mode={}（只支持 loopback / lan / any）",
                 other
             ));
             std::process::exit(2);
@@ -139,7 +139,7 @@ fn main() {
     let listener = match TcpListener::bind(&addr) {
         Ok(l) => l,
         Err(e) => {
-            logger.log(&format!("failed to listen on {}: {}", addr, e));
+            logger.log(&format!("监听 {} 失败: {}", addr, e));
             std::process::exit(2);
         }
     };
@@ -147,9 +147,9 @@ fn main() {
     let urls = build_access_urls(&cfg.rust_host, cfg.rust_port, token.as_deref(), wildcard);
     let url = urls.first().cloned().unwrap_or_else(|| "http://127.0.0.1/".to_string());
 
-    logger.log(&format!("RustCode-Server {} listening on {}", VERSION, addr));
+    logger.log(&format!("RustCode-Server {} 监听 {}", VERSION, addr));
     for u in &urls {
-        logger.log(&format!("Access URL: {}", u));
+        logger.log(&format!("访问地址: {}", u));
     }
 
     // 通知父进程（Go）已经就绪
@@ -171,7 +171,7 @@ fn main() {
         loop {
             match stdin.read(&mut buf) {
                 Ok(0) => {
-                    eprintln!("[rustcode-server] parent process exited, shutting down");
+                    eprintln!("[rustcode-server] 父进程已退出，本进程退出");
                     std::process::exit(0);
                 }
                 Ok(_) => {}
@@ -193,11 +193,11 @@ fn main() {
                 let logger = logger.clone();
                 thread::spawn(move || {
                     if let Err(e) = handle_connection(stream, cfg, token, logger.clone()) {
-                        logger.log(&format!("connection handler failed: {}", e));
+                        logger.log(&format!("连接处理失败: {}", e));
                     }
                 });
             }
-            Err(e) => logger.log(&format!("accept failed: {}", e)),
+            Err(e) => logger.log(&format!("接受连接失败: {}", e)),
         }
     }
 }
@@ -292,8 +292,8 @@ fn load_config(path: &str) -> Result<Config, String> {
             .unwrap_or(default)
     };
 
-    let rust = root.get("rust").ok_or("missing \"rust\" config section")?;
-    let go = root.get("go").ok_or("missing \"go\" config section")?;
+    let rust = root.get("rust").ok_or("缺少 rust 配置段")?;
+    let go = root.get("go").ok_or("缺少 go 配置段")?;
 
     let static_root = root
         .get("static")
@@ -321,7 +321,7 @@ fn load_config(path: &str) -> Result<Config, String> {
         }
     }
     if shells.is_empty() {
-        return Err("no usable shell found on this machine (/bin/bash, /bin/zsh and /bin/sh are all missing)".to_string());
+        return Err("本机找不到可用的 shell（/bin/bash、/bin/zsh、/bin/sh 均不存在）".to_string());
     }
     let default_shell = shells[0].clone();
 
@@ -395,7 +395,7 @@ fn handle_connection(
     let authorized = is_authorized(&req, token.as_ref().as_ref());
     if !authorized {
         let body = http::error_page(
-            "Access token is missing or invalid. Open this page using the full URL with the token printed at startup.",
+            "访问令牌无效或缺失。请使用启动时输出的带 token 的完整地址打开本页面。",
         );
         return http::write_response(
             &mut stream,
@@ -412,7 +412,7 @@ fn handle_connection(
         let key = req
             .header("sec-websocket-key")
             .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing Sec-WebSocket-Key")
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "缺少 Sec-WebSocket-Key")
             })?
             .to_string();
         stream.set_read_timeout(None)?;
@@ -447,7 +447,7 @@ fn handle_connection(
     // 静态资源
     let root = PathBuf::from(&cfg.static_root);
     if !root.is_dir() {
-        let body = http::error_page(&format!("static directory {} does not exist", cfg.static_root));
+        let body = http::error_page(&format!("静态目录 {} 不存在", cfg.static_root));
         return http::write_response(
             &mut stream,
             "500 Internal Server Error",
@@ -487,7 +487,7 @@ fn handle_connection(
                     );
                 }
                 Err(e) => {
-                    let body = http::error_page(&format!("failed to read desktop.html: {}", e));
+                    let body = http::error_page(&format!("读取 desktop.html 失败: {}", e));
                     return http::write_response(
                         &mut stream,
                         "500 Internal Server Error",
@@ -512,7 +512,7 @@ fn handle_connection(
                 );
             }
             Err(e) => {
-                let body = http::error_page(&format!("failed to read index.html: {}", e));
+                let body = http::error_page(&format!("读取 index.html 失败: {}", e));
                 return http::write_response(
                     &mut stream,
                     "500 Internal Server Error",
@@ -541,7 +541,7 @@ fn handle_connection(
             http::write_response(&mut stream, "200 OK", ctype, &body, &extra, head_only)
         }
         None => {
-            let body = http::error_page("404 Not Found");
+            let body = http::error_page("404 找不到该资源");
             http::write_response(
                 &mut stream,
                 "404 Not Found",
@@ -562,7 +562,7 @@ fn vcs_proxy(stream: &mut TcpStream, req: &http::Request, cfg: &Config) -> std::
         Ok(c) => c,
         Err(e) => {
             let body = http::error_page(&format!(
-                "Built-in version control backend did not respond ({}): {}. Make sure rustcode-go is a current build and is running.",
+                "内置版本控制后端没有响应（{}）：{}。请确认 rustcode-go 是新版本并且正在运行。",
                 addr, e
             ));
             return http::write_response(
@@ -721,4 +721,3 @@ fn replace_bytes(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&hay[i..]);
     out
 }
-
