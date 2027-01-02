@@ -6,12 +6,12 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR" || exit 1
 
 if [ ! -x ./rustcode-go ]; then
-  echo "[start][错误] 当前目录找不到可执行的 rustcode-go" >&2
-  echo "             提示：不要放在 /sdcard（noexec），请放在 \$HOME 或 /data/local/tmp" >&2
+  echo "[start][error] no executable rustcode-go in the current directory" >&2
+  echo "             hint: do not place it under /sdcard (noexec); use \$HOME or /data/local/tmp" >&2
   exit 1
 fi
 if [ ! -f ./vscweb/index.html ]; then
-  echo "[start][警告] 缺少 vscweb/index.html，浏览器打开会 404" >&2
+  echo "[start][warning] vscweb/index.html is missing; the browser will get a 404" >&2
 fi
 
 mkdir -p logs
