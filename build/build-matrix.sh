@@ -46,11 +46,11 @@ ARCH="${2:-}"
 TAG="$OS-$ARCH"
 
 log() { printf '[build-%s] %s\n' "$TAG" "$*"; }
-die() { printf '[build-%s][错误] %s\n' "$TAG" "$*" >&2; exit 1; }
+die() { printf '[build-%s][error] %s\n' "$TAG" "$*" >&2; exit 1; }
 
-[ -n "$OS" ] && [ -n "$ARCH" ] || die "用法: ./build/build-matrix.sh <linux|windows> <amd64|arm64|armv7|386>"
-[ -f "$ROOT_DIR/vscweb/index.html" ] || die "vscweb/index.html 不存在"
-[ -d "$ROOT_DIR/lib" ] || die "lib/ 目录不存在"
+[ -n "$OS" ] && [ -n "$ARCH" ] || die "usage: ./build/build-matrix.sh <linux|windows> <amd64|arm64|armv7|386>"
+[ -f "$ROOT_DIR/vscweb/index.html" ] || die "vscweb/index.html not found"
+[ -d "$ROOT_DIR/lib" ] || die "lib/ directory not found"
 
 # ---------- 0. 目标映射 ----------
 GOOS=""
@@ -68,10 +68,10 @@ case "$OS/$ARCH" in
   windows/amd64) GOOS=windows GOARCH=amd64 RUST_TARGET=x86_64-pc-windows-gnullvm ;;
   windows/arm64) GOOS=windows GOARCH=arm64 RUST_TARGET=aarch64-pc-windows-gnullvm ;;
   windows/386)   GOOS=windows GOARCH=386   RUST_TARGET=i686-pc-windows-gnullvm ;;
-  *) die "不支持的组合: $OS/$ARCH（windows 不提供 armv7）" ;;
+  *) die "unsupported combination: $OS/$ARCH (armv7 is not available for windows)" ;;
 esac
 ERE="$(printf '%s' "$RUST_TARGET" | tr 'a-z-' 'A-Z_')"
-log "目标: $GOOS/$GOARCH${GOARM:+/GOARM=$GOARM}  Rust: $RUST_TARGET"
+log "target: $GOOS/$GOARCH${GOARM:+/GOARM=$GOARM}  Rust: $RUST_TARGET"
 
 # ---------- 1. 工具链 ----------
 GO_BIN=""
@@ -80,7 +80,7 @@ if [ -x "$ROOT_DIR/lib/toolchain/go/bin/go" ]; then
 elif command -v go >/dev/null 2>&1; then
   GO_BIN="$(command -v go)"
 else
-  die "找不到 Go 工具链"
+  die "Go toolchain not found"
 fi
 
 CARGO_BIN=""
@@ -91,12 +91,12 @@ elif [ -x "$HOME/.cargo/bin/cargo" ]; then
 elif command -v cargo >/dev/null 2>&1; then
   CARGO_BIN="$(command -v cargo)"
 else
-  die "找不到 cargo"
+  die "cargo not found"
 fi
 CARGO_DIR="$(cd "$(dirname "$CARGO_BIN")" && pwd)"
 RUSTC_BIN="$CARGO_DIR/rustc"
 [ -x "$RUSTC_BIN" ] || RUSTC_BIN="$(command -v rustc || true)"
-[ -x "$RUSTC_BIN" ] || die "找不到 rustc（cargo 同目录也没有）"
+[ -x "$RUSTC_BIN" ] || die "rustc not found (not next to cargo either)"
 
 log "Go: $GO_BIN"
 log "Cargo: $CARGO_BIN"
@@ -126,7 +126,7 @@ go_build() { # $1=输出文件名  $2=包路径（"." 或 ./cmd/xxx）
   )
 }
 
-log "编译 Go: rustcode-go"
+log "building Go: rustcode-go"
 go_build "rustcode-go$EXE" "."
 go_build "rustcode-patch$EXE" "./cmd/patchweb"
 go_build "rustcode-icons$EXE" "./cmd/makeicons"
@@ -137,7 +137,7 @@ RUST_STUB="$ROOT_DIR/build/.cache/$RUST_TARGET"
 mkdir -p "$RUST_STUB"
 
 if [ "$OS" = "linux" ]; then
-  log "编译 Rust: $RUST_TARGET（musl 全静态）"
+  log "building Rust: $RUST_TARGET (fully static musl)"
   (
     cd "$ROOT_DIR/src-rs"
     env "CARGO_TARGET_${ERE}_LINKER=rust-lld" \
@@ -169,11 +169,11 @@ else
     fi
   fi
   [ -n "$MINGW_LIB" ] && [ -f "$MINGW_LIB/libkernel32.a" ] || \
-    die "找不到 Windows 导入库（libkernel32.a）。设置 RUSTCODE_MINGW_ROOT=<根目录> 或 RUSTCODE_MINGW_LIB=<...>/lib"
-  log "Windows 导入库: $MINGW_LIB"
+    die "Windows import library (libkernel32.a) not found. Set RUSTCODE_MINGW_ROOT=<root> or RUSTCODE_MINGW_LIB=<...>/lib"
+  log "Windows import libraries: $MINGW_LIB"
 
   # ---- _Unwind_* 桩（libunwind.a）----
-  log "构建 _Unwind_* 桩 -> $RUST_STUB/libunwind.a"
+  log "building _Unwind_* stub -> $RUST_STUB/libunwind.a"
   (
     cd "$ROOT_DIR/tools/unwind-stub"
     RUSTFLAGS="-C panic=abort" "$CARGO_BIN" build --release $OFFLINE --target "$RUST_TARGET" >/dev/null
@@ -181,12 +181,12 @@ else
   cp "$ROOT_DIR/tools/unwind-stub/target/$RUST_TARGET/release/libunwind_stub.a" "$RUST_STUB/libunwind.a"
 
   # ---- __mingw_oldexcpt_handler / _gnu_exception_handler（i686 另含 ___chkstk_ms）----
-  log "构建 Windows CRT 补齐桩 -> $RUST_STUB/winstub.o"
+  log "building Windows CRT shim -> $RUST_STUB/winstub.o"
   "$RUSTC_BIN" --edition 2021 --crate-name winstub --crate-type lib --emit=obj \
     -C panic=abort -C opt-level=2 --target "$RUST_TARGET" \
     "$ROOT_DIR/tools/winstub/src/lib.rs" -o "$RUST_STUB/winstub.o"
 
-  log "编译 Rust: $RUST_TARGET（gnullvm + 自包含 crt）"
+  log "building Rust: $RUST_TARGET (gnullvm + self-contained crt)"
   (
     cd "$ROOT_DIR/src-rs"
     RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes -C panic=abort \
@@ -211,11 +211,11 @@ else
 fi
 
 # ---------- 6. 自检 ----------
-log "产物："
+log "artifacts:"
 ls -lh "$BINDIR"
-log "文件类型："
+log "file types:"
 for f in "$BINDIR"/rustcode-*; do
   printf '  %-26s ' "$(basename "$f")"
-  if command -v file >/dev/null 2>&1; then file -b "$f" | cut -c1-96; else echo "(无 file)"; fi
+  if command -v file >/dev/null 2>&1; then file -b "$f" | cut -c1-96; else echo "(no file)"; fi
 done
-log "完成：$OUT"
+log "done: $OUT"
