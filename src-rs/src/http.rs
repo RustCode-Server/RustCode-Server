@@ -9,6 +9,7 @@ pub struct Request {
     pub method: String,
     pub target: String,
     pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
 }
 
 impl Request {
@@ -57,13 +58,14 @@ impl Request {
 }
 
 /// 读取一个请求。返回 Ok(None) 表示对端已在发送请求前关闭连接。
+/// 同时按 Content-Length 读取请求体（文件写入、新建目录等 POST 需要）。
 pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
-    let mut buf: Vec<u8> = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 1024];
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 8192];
 
-    loop {
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
+    let head_end = loop {
+        if let Some(i) = find_subslice(&buf, b"\r\n\r\n") {
+            break i + 4;
         }
         if buf.len() > 64 * 1024 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "请求头过大"));
@@ -79,9 +81,9 @@ pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
             Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
-    }
+    };
 
-    let text = String::from_utf8_lossy(&buf).to_string();
+    let text = String::from_utf8_lossy(&buf[..head_end]).to_string();
     let mut lines = text.split("\r\n");
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
@@ -98,11 +100,38 @@ pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
         }
     }
 
+    let want: usize = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+
+    let mut body: Vec<u8> = buf[head_end..].to_vec();
+    while body.len() < want {
+        let need = (want - body.len()).min(65536);
+        let mut more = vec![0u8; need];
+        match stream.read(&mut more) {
+            Ok(0) => break,
+            Ok(n) => body.extend_from_slice(&more[..n]),
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    body.truncate(want.min(body.len()));
+
     Ok(Some(Request {
         method,
         target,
         headers,
+        body,
     }))
+}
+
+fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 pub fn write_response(

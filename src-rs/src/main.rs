@@ -4,6 +4,7 @@
 
 mod codec;
 mod http;
+mod fsapi;
 mod json;
 mod log;
 mod proxy;
@@ -20,7 +21,7 @@ use std::time::Duration;
 use json::Json;
 use log::Logger;
 
-const VERSION: &str = "2.1.0";
+const VERSION: &str = "2.2.0";
 
 struct Config {
     rust_host: String,
@@ -418,6 +419,11 @@ fn handle_connection(
             &[("Cache-Control".to_string(), "no-store".to_string())],
             head_only,
         );
+    }
+
+    // 内置文件管理器：/api/fs/*（列目录、读、写、新建、重命名、删除）
+    if path.starts_with("/api/fs/") {
+        return fsapi::handle(&mut stream, &req, &path, head_only);
     }
 
     // 内置版本控制后端：/api/vcs/* 转发到 Go 侧的 API 端口（go.port + 1）
