@@ -14,7 +14,7 @@ trap 'rm -rf "$TMP"' EXIT
 log() { printf '[package] %s\n' "$*"; }
 
 # ---------- 1. arm64 运行时（自带 vscweb） ----------
-log "packaging arm64 (with vscweb)"
+log "打包 arm64（含 vscweb）"
 A="$TMP/RustCode-Server-arm64"
 mkdir -p "$A/config"
 cp dist-arm64/* "$A/"
@@ -28,17 +28,17 @@ rm -f RustCode-Server-arm64.zip
 
 # ---------- 2. Windows 运行时（自带 vscweb） ----------
 if [ -d dist-windows ] && [ -f dist-windows/bin/rustcode-server.exe ]; then
-  log "packaging windows (with vscweb)"
+  log "打包 windows（含 vscweb）"
   rm -rf dist-windows/vscweb
   cp -a vscweb dist-windows/vscweb
   rm -f RustCode-Server-Windows-x64.zip
   ( cd dist-windows && zip -qr -9 "$ROOT/RustCode-Server-Windows-x64.zip" . )
 else
-  log "skipping windows (run ./build/build-windows.sh first)"
+  log "跳过 windows（先跑 ./build/build-windows.sh）"
 fi
 
 # ---------- 3. 源码 ----------
-log "packaging source"
+log "打包源码"
 S="$TMP/RustCode-Server-src"
 mkdir -p "$S"
 cp README.md SOURCE-README.md "$S/"
@@ -53,7 +53,7 @@ cp vscweb/favicon.ico vscweb/code-192.png vscweb/code-512.png "$S/vscweb/" 2>/de
 rm -f RustCode-Server-src.zip
 ( cd "$TMP" && zip -qr "$ROOT/RustCode-Server-src.zip" RustCode-Server-src )
 
-log "done:"
+log "完成："
 ls -lh RustCode-Server-*.zip
-log "sha256:"
+log "sha256："
 sha256sum RustCode-Server-*.zip

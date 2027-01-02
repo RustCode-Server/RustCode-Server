@@ -7,14 +7,14 @@ setlocal
 cd /d "%~dp0"
 
 if not exist "bin\rustcode-go.exe" (
-  echo [start][error] bin\rustcode-go.exe is missing
+  echo [start][error] 缺少 bin\rustcode-go.exe
   pause
   exit /b 1
 )
 if not exist "vscweb\index.html" (
-  echo [start][warn] vscweb\index.html not found
-  echo              Place the vscweb directory built from VS Code Web in this folder,
-  echo              or change "static" in config\rustcode.json to its absolute path.
+  echo [start][warn] 没找到 vscweb\index.html
+  echo              请把 VS Code Web 构建出来的 vscweb 目录放到本目录下，
+  echo              或修改 config\rustcode.json 里的 "static" 指向它的绝对路径。
 )
 if not exist "logs" mkdir "logs"
 

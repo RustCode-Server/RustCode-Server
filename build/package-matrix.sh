@@ -16,7 +16,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 log() { printf '[package-matrix] %s\n' "$*"; }
-die() { printf '[package-matrix][error] %s\n' "$*" >&2; exit 1; }
+die() { printf '[package-matrix][错误] %s\n' "$*" >&2; exit 1; }
 
 ALL=(
   "linux amd64"
@@ -35,14 +35,14 @@ pack_one() { # $1=os  $2=arch
   local zipf="$ROOT/$name.zip"
 
   if [ ! -d "$src" ]; then
-    log "skipping $name (no $src; run ./build/build-matrix.sh $os $arch first)"
+    log "跳过 $name（没有 $src，先跑 ./build/build-matrix.sh $os $arch）"
     return 0
   fi
-  [ -f "$ROOT/vscweb/index.html" ] || die "vscweb/index.html not found"
+  [ -f "$ROOT/vscweb/index.html" ] || die "vscweb/index.html 不存在"
 
   local tmp
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/rcs-matrix.XXXXXX")"
-  log "packaging $name"
+  log "打包 $name"
   cp -a "$src" "$tmp/$name"
   cp -a "$ROOT/vscweb" "$tmp/$name/vscweb"
   mkdir -p "$tmp/$name/logs"
@@ -69,5 +69,5 @@ else
   done
 fi
 
-log "all platform packages:"
+log "当前所有平台包："
 ls -lh "$ROOT"/RustCode-Server-*.zip 2>/dev/null || true

@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 [ -x "$ROOT/dist/rustcode-go" ] || {
-  echo "[start][error] dist/rustcode-go not found; run ./build/build.sh first" >&2
+  echo "[start][错误] 找不到 dist/rustcode-go，请先执行 ./build/build.sh" >&2
   exit 1
 }
 
