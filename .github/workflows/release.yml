@@ -15,13 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 4
       matrix:
-        tag: [v0.16, v0.13, v0.12, v0.11, v0.10]
+        tag: [v0.13, v0.12, v0.11, v0.10]
     env:
       GOFLAGS: -mod=mod
       RUSTCODE_CARGO_OFFLINE: ""
       RUSTCODE_MINGW_ROOT: /tmp/winglib
+      RUSTCODE_MINGW_LIB: /tmp/winglib/x64/mingw64/lib
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +45,6 @@ jobs:
           rustc -vV | head -3
 
       - name: Windows 导入库
-        if: hashFiles('build/build-matrix.sh') != ''
         run: |
           set -euo pipefail
           base=https://repo.msys2.org/mingw
@@ -61,50 +61,28 @@ jobs:
           nt "$base/mingw64/mingw-w64-x86_64-crt-$v-any.pkg.tar.zst" mingw64 /tmp/winglib/x64/mingw64/lib
           nt "$base/mingw32/mingw-w64-i686-crt-$v-any.pkg.tar.zst" mingw32 /tmp/winglib/x86/mingw32/lib
           nt "$base/clangarm64/mingw-w64-clang-aarch64-crt-$v-any.pkg.tar.zst" clangarm64 /tmp/winglib/arm64/clangarm64/lib
+          ls -l /tmp/winglib/x64/mingw64/lib/libkernel32.a
 
-      - name: 构建（失败写 issue）
+      - name: 构建早期版本（arm64 + Windows）
         run: |
           set -uo pipefail
           chmod +x build/*.sh 2>/dev/null || true
           TAG="${{ matrix.tag }}"
-          if [ -f build/build-matrix.sh ]; then
-            for combo in "linux amd64" "linux arm64" "linux armv7" "linux 386" \
-                         "windows amd64" "windows arm64" "windows 386"; do
-              set -- $combo
-              LOG="/tmp/b-$1-$2.log"
-              echo "=== $1/$2 ==="
-              if bash ./build/build-matrix.sh "$1" "$2" > "$LOG" 2>&1; then
-                tail -2 "$LOG"
-              else
-                tail -60 "$LOG"
-                gh issue create --title "build fail $TAG $1/$2" --body "$(tail -c 7000 "$LOG")" || true
-                exit 1
-              fi
-            done
-            if ! bash ./build/package-matrix.sh > /tmp/pack.log 2>&1; then
-              tail -60 /tmp/pack.log
-              gh issue create --title "package fail $TAG" --body "$(tail -c 7000 /tmp/pack.log)" || true
+          for s in build-arm64 build-windows package; do
+            [ -f "build/$s.sh" ] || continue
+            echo "=== $s ==="
+            if bash "build/$s.sh" > "/tmp/$s.log" 2>&1; then
+              tail -3 "/tmp/$s.log"
+            else
+              tail -60 "/tmp/$s.log"
+              gh issue create --title "build fail $TAG $s" --body "$(tail -c 7000 "/tmp/$s.log")" || true
               exit 1
             fi
-            tail -6 /tmp/pack.log || true
-          else
-            for s in build-arm64 build-windows package; do
-              [ -f "build/$s.sh" ] || continue
-              echo "=== $s ==="
-              if bash "build/$s.sh" > "/tmp/$s.log" 2>&1; then
-                tail -3 "/tmp/$s.log"
-              else
-                tail -60 "/tmp/$s.log"
-                gh issue create --title "build fail $TAG $s" --body "$(tail -c 7000 "/tmp/$s.log")" || true
-                exit 1
-              fi
-            done
-          fi
+          done
           echo "=== 产物 ==="
-          ls -lh RustCode-Server-*.zip 2>/dev/null || ls -lh dist-*/ 2>/dev/null || true
+          ls -lh RustCode-Server-*.zip 2>/dev/null || true
 
       - name: 源码包
-        if: success()
         run: |
           set -uo pipefail
           T="$(mktemp -d)"
@@ -124,7 +102,6 @@ jobs:
           ls -lh RustCode-Server-src.zip
 
       - name: 发布
-        if: success()
         run: |
           set -uo pipefail
           curl -fsSL -o /tmp/notes.tgz https://aka.doubaocdn.com/s/0KtU6hZf83
