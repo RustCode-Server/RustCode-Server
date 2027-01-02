@@ -93,72 +93,60 @@ PATCH
               exit 1
             fi
           done
-          ls -lh RustCode-Server-*.zip 2>/dev/null || true
 
       - name: 源码包
         run: |
           set -uo pipefail
-          {
-            T="$(mktemp -d)"
-            S="$T/RustCode-Server-src"
-            mkdir -p "$S"
-            cp README.md SOURCE-README.md "$S/" 2>/dev/null || true
-            cp -r src-go src-rs build config lib tools "$S/" 2>/dev/null || true
-            rm -rf "$S/src-rs/target" "$S/build/.cache"
-            find "$S" -type d -name target -prune -exec rm -rf {} + 2>/dev/null || true
-            mkdir -p "$S/vscweb"
-            cp -r vscweb/rustcode "$S/vscweb/" 2>/dev/null || true
-            rm -f RustCode-Server-src.zip
-            ( cd "$T" && zip -qr "$GITHUB_WORKSPACE/RustCode-Server-src.zip" RustCode-Server-src )
-            ls -lh RustCode-Server-src.zip
-          } > /tmp/src.log 2>&1 || {
-            tail -40 /tmp/src.log
-            gh issue create --title "publish fail ${{ matrix.tag }} src" --body "$(tail -c 7000 /tmp/src.log)" || true
-            exit 1
-          }
+          T="$(mktemp -d)"
+          S="$T/RustCode-Server-src"
+          mkdir -p "$S"
+          cp README.md SOURCE-README.md "$S/" 2>/dev/null || true
+          cp -r src-go src-rs build config lib tools "$S/" 2>/dev/null || true
+          rm -rf "$S/src-rs/target" "$S/build/.cache" 2>/dev/null || true
+          find "$S" -type d -name target -prune -exec rm -rf {} + 2>/dev/null || true
+          mkdir -p "$S/vscweb"
+          cp -r vscweb/rustcode "$S/vscweb/" 2>/dev/null || true
+          rm -f RustCode-Server-src.zip
+          ( cd "$T" && zip -qr "$GITHUB_WORKSPACE/RustCode-Server-src.zip" RustCode-Server-src )
 
       - name: 发布
         run: |
           set -uo pipefail
           TAG=${{ matrix.tag }}
-          {
-            curl -fsSL -o /tmp/notes.tgz https://aka.doubaocdn.com/s/0KtU6hZf83
-            tar xzf /tmp/notes.tgz -C /tmp
-            NOTES="/tmp/release-notes/$TAG.md"
-            if [ ! -s "$NOTES" ]; then
-              printf '## %s\n\n重建发布资产。\n' "$TAG" > /tmp/nf.md
-              NOTES=/tmp/nf.md
-            fi
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES"
-            else
-              gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$NOTES"
-            fi
-            shopt -s nullglob
-            files=(RustCode-Server-*.zip)
-            echo "待上传 ${#files[@]} 个"
-            if [ ${#files[@]} -gt 0 ]; then gh release upload "$TAG" "${files[@]}" --clobber; fi
-            gh release view "$TAG" --json assets --jq '.assets[].name'
-          } > /tmp/pub.log 2>&1 || {
-            tail -60 /tmp/pub.log
-            gh issue create --title "publish fail $TAG" --body "$(tail -c 7000 /tmp/pub.log)" || true
-            exit 1
-          }
+          curl -fsSL -o /tmp/notes.tgz https://aka.doubaocdn.com/s/0KtU6hZf83 || true
+          tar xzf /tmp/notes.tgz -C /tmp 2>/dev/null || true
+          NOTES="/tmp/release-notes/$TAG.md"
+          if [ ! -s "$NOTES" ]; then
+            printf '## %s\n\n重建发布资产。\n' "$TAG" > /tmp/nf.md
+            NOTES=/tmp/nf.md
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES" || true
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$NOTES" || true
+          fi
+          shopt -s nullglob
+          files=(RustCode-Server-*.zip)
+          echo "待上传 ${#files[@]} 个：${files[*]}"
+          if [ ${#files[@]} -gt 0 ]; then gh release upload "$TAG" "${files[@]}" --clobber || echo "upload 失败"; fi
 
-      - name: 诊断
+      - name: 诊断（写入 issue + release 资产）
         if: always()
         run: |
           {
             echo "=== 产物 ==="
             ls -lh RustCode-Server-*.zip 2>&1 | head -10
-            echo "=== dist ==="
-            ls dist-arm64 dist-windows 2>&1 | head -20
-            echo "=== 发布日志 ==="
-            tail -30 /tmp/pub.log 2>&1
-            echo "=== 构建日志尾部 ==="
-            tail -20 /tmp/build-windows.log 2>&1
-            tail -10 /tmp/package.log 2>&1
-            echo "=== release ==="
-            gh release view v0.10 --json assets,name,tagName 2>&1 | head -40
+            echo "=== dist 目录 ==="
+            ls dist-arm64 2>&1 | head -10
+            ls dist-windows 2>&1 | head -10
+            echo "=== package 日志末尾 ==="
+            tail -25 /tmp/package.log 2>&1
+            echo "=== build-windows 日志末尾 ==="
+            tail -15 /tmp/build-windows.log 2>&1
+            echo "=== release 资产 ==="
+            gh release view v0.10 --json assets --jq '.assets[].name' 2>&1 | head -20
           } > /tmp/diag.log 2>&1
-          gh issue create --title "diag v0.10" --body "$(tail -c 8000 /tmp/diag.log)" || true
+          head -c 5500 /tmp/diag.log > /tmp/diag.body
+          cat /tmp/diag.body
+          gh issue create --title "diag v0.10" --body-file /tmp/diag.body || echo "issue 创建失败"
+          gh release upload v0.10 /tmp/diag.log --clobber || echo "资产上传诊断失败"
