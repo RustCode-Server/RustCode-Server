@@ -54,7 +54,7 @@ pub fn parse(input: &str) -> Result<Json, String> {
     let value = parse_value(bytes, &mut pos)?;
     skip_ws(bytes, &mut pos);
     if pos != bytes.len() {
-        return Err(format!("trailing characters after JSON value (at position {})", pos));
+        return Err(format!("JSON 结尾存在多余字符（位置 {}）", pos));
     }
     Ok(value)
 }
@@ -62,7 +62,7 @@ pub fn parse(input: &str) -> Result<Json, String> {
 fn parse_value(b: &[u8], pos: &mut usize) -> Result<Json, String> {
     skip_ws(b, pos);
     if *pos >= b.len() {
-        return Err("unexpected end of JSON".to_string());
+        return Err("JSON 意外结束".to_string());
     }
     match b[*pos] {
         b'{' => parse_object(b, pos),
@@ -86,7 +86,7 @@ fn expect_word(b: &[u8], pos: &mut usize, word: &str) -> Result<(), String> {
         *pos += word.len();
         Ok(())
     } else {
-        Err(format!("expected literal {} (at position {})", word, *pos))
+        Err(format!("期望字面量 {}（位置 {}）", word, *pos))
     }
 }
 
@@ -103,14 +103,14 @@ fn parse_object(b: &[u8], pos: &mut usize) -> Result<Json, String> {
         let key = parse_string(b, pos)?;
         skip_ws(b, pos);
         if *pos >= b.len() || b[*pos] != b':' {
-            return Err(format!("missing colon in object (at position {})", *pos));
+            return Err(format!("对象缺少冒号（位置 {}）", *pos));
         }
         *pos += 1;
         let value = parse_value(b, pos)?;
         items.push((key, value));
         skip_ws(b, pos);
         if *pos >= b.len() {
-            return Err("unterminated object".to_string());
+            return Err("对象未闭合".to_string());
         }
         match b[*pos] {
             b',' => {
@@ -120,7 +120,7 @@ fn parse_object(b: &[u8], pos: &mut usize) -> Result<Json, String> {
                 *pos += 1;
                 return Ok(Json::Obj(items));
             }
-            _ => return Err(format!("unexpected character in object (at position {})", *pos)),
+            _ => return Err(format!("对象中出现意外字符（位置 {}）", *pos)),
         }
     }
 }
@@ -138,7 +138,7 @@ fn parse_array(b: &[u8], pos: &mut usize) -> Result<Json, String> {
         items.push(value);
         skip_ws(b, pos);
         if *pos >= b.len() {
-            return Err("unterminated array".to_string());
+            return Err("数组未闭合".to_string());
         }
         match b[*pos] {
             b',' => {
@@ -148,7 +148,7 @@ fn parse_array(b: &[u8], pos: &mut usize) -> Result<Json, String> {
                 *pos += 1;
                 return Ok(Json::Arr(items));
             }
-            _ => return Err(format!("unexpected character in array (at position {})", *pos)),
+            _ => return Err(format!("数组中出现意外字符（位置 {}）", *pos)),
         }
     }
 }
@@ -156,7 +156,7 @@ fn parse_array(b: &[u8], pos: &mut usize) -> Result<Json, String> {
 fn parse_string(b: &[u8], pos: &mut usize) -> Result<String, String> {
     skip_ws(b, pos);
     if *pos >= b.len() || b[*pos] != b'"' {
-        return Err(format!("expected string (at position {})", *pos));
+        return Err(format!("期望字符串（位置 {}）", *pos));
     }
     *pos += 1;
     let mut out = String::new();
@@ -167,7 +167,7 @@ fn parse_string(b: &[u8], pos: &mut usize) -> Result<String, String> {
             b'"' => return Ok(out),
             b'\\' => {
                 if *pos >= b.len() {
-                    return Err("incomplete string escape".to_string());
+                    return Err("字符串转义不完整".to_string());
                 }
                 let esc = b[*pos];
                 *pos += 1;
@@ -182,16 +182,16 @@ fn parse_string(b: &[u8], pos: &mut usize) -> Result<String, String> {
                     b't' => out.push('\t'),
                     b'u' => {
                         if *pos + 4 > b.len() {
-                            return Err("\\u escape is too short".to_string());
+                            return Err("\\u 转义长度不足".to_string());
                         }
                         let hex = std::str::from_utf8(&b[*pos..*pos + 4])
-                            .map_err(|_| "\\u escape is not valid UTF-8".to_string())?;
+                            .map_err(|_| "\\u 转义不是合法 UTF-8".to_string())?;
                         let cp = u32::from_str_radix(hex, 16)
-                            .map_err(|_| "\\u escape is not valid hexadecimal".to_string())?;
+                            .map_err(|_| "\\u 转义不是合法十六进制".to_string())?;
                         *pos += 4;
                         out.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
                     }
-                    other => return Err(format!("unsupported escape character {}", other as char)),
+                    other => return Err(format!("不支持的转义字符 {}", other as char)),
                 }
             }
             _ => {
@@ -199,16 +199,16 @@ fn parse_string(b: &[u8], pos: &mut usize) -> Result<String, String> {
                 let start = *pos - 1;
                 let width = utf8_width(c);
                 if start + width > b.len() {
-                    return Err("incomplete UTF-8 sequence in string".to_string());
+                    return Err("字符串中的 UTF-8 序列不完整".to_string());
                 }
                 let s = std::str::from_utf8(&b[start..start + width])
-                    .map_err(|_| "invalid UTF-8 in string".to_string())?;
+                    .map_err(|_| "字符串中存在非法 UTF-8".to_string())?;
                 out.push_str(s);
                 *pos = start + width;
             }
         }
     }
-    Err("unterminated string".to_string())
+    Err("字符串未闭合".to_string())
 }
 
 fn utf8_width(first: u8) -> usize {
@@ -232,10 +232,10 @@ fn parse_number(b: &[u8], pos: &mut usize) -> Result<Json, String> {
         *pos += 1;
     }
     if start == *pos {
-        return Err(format!("invalid number (at position {})", start));
+        return Err(format!("不是合法的数字（位置 {}）", start));
     }
-    let text = std::str::from_utf8(&b[start..*pos]).map_err(|_| "number is not valid UTF-8".to_string())?;
+    let text = std::str::from_utf8(&b[start..*pos]).map_err(|_| "数字不是合法 UTF-8".to_string())?;
     text.parse::<f64>()
         .map(Json::Num)
-        .map_err(|_| format!("cannot parse number {}", text))
+        .map_err(|_| format!("无法解析数字 {}", text))
 }
