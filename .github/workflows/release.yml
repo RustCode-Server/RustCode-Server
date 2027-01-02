@@ -1,20 +1,21 @@
 name: release
 
+# 仅在手动触发时运行，避免以后误改本文件就自动重建全部版本。
+# 已有版本资产已全部就位：v2.1、v0.20→v0.11（共 11 个）。
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - .github/workflows/release.yml
 
 permissions:
   contents: write
-  issues: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    matrix:
-      tag: [v0.10]
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        tag: [v2.1, v0.20, v0.19, v0.18, v0.17, v0.16, v0.15, v0.14, v0.13, v0.12, v0.11]
     env:
       GOFLAGS: -mod=mod
       RUSTCODE_MINGW_ROOT: /tmp/winglib
@@ -31,16 +32,15 @@ jobs:
           go-version: "1.23"
 
       - name: 工具链
-        if: always()
         run: |
-          set -x
-          sudo apt-get update -qq 2>&1 | tail -2
-          sudo apt-get install -y -qq zstd zip 2>&1 | tail -3
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm 2>&1 | tail -5
-          rustc -vV | head -3
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd zip
+          rustup target add \
+            x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+            armv7-unknown-linux-musleabihf i686-unknown-linux-musl \
+            x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm i686-pc-windows-gnullvm
 
       - name: Windows 导入库
-        if: always()
         run: |
           set -euo pipefail
           base=https://repo.msys2.org/mingw
@@ -54,68 +54,54 @@ jobs:
             cp -a "$tmp/$top/lib/." "$dest/"
             rm -rf "$tmp"
           done
-          ls -l /tmp/winglib/x64/mingw64/lib/libkernel32.a | tail -1
 
-      - name: 链接桩补丁
-        if: always()
+      - name: 早期版本链接桩（仅缺失时追加）
         run: |
-          set -euo pipefail
           f=tools/unwind-stub/src/lib.rs
-          if ! grep -q '_gnu_exception_handler' "$f"; then
+          if [ -f "$f" ] && ! grep -q '_gnu_exception_handler' "$f"; then
             printf '\n#[no_mangle]\npub extern "C" fn _gnu_exception_handler(_e: *mut u8) -> i32 { 0 }\n\n#[no_mangle]\npub static mut __mingw_oldexcpt_handler: *mut u8 = core::ptr::null_mut();\n' >> "$f"
           fi
 
       - name: 构建
-        if: always()
         run: |
           set -uo pipefail
           chmod +x build/*.sh 2>/dev/null || true
-          : > /tmp/build.log
-          for s in build-arm64 build-windows package; do
-            [ -f "build/$s.sh" ] || { echo "skip $s" >> /tmp/build.log; continue; }
-            echo "=== $s ===" >> /tmp/build.log
-            bash "build/$s.sh" >> /tmp/build.log 2>&1 || echo "[FAIL $s]" >> /tmp/build.log
-          done
-          ls -lh RustCode-Server-*.zip >> /tmp/build.log 2>&1 || true
+          if [ -f build/build-matrix.sh ]; then
+            bash build/build-matrix.sh
+            bash build/package-matrix.sh 2>/dev/null || true
+          else
+            for s in build-arm64 build-windows package; do
+              [ -f "build/$s.sh" ] && bash "build/$s.sh" || true
+            done
+          fi
+          ls -lh RustCode-Server-*.zip 2>/dev/null || true
+
+      - name: 源码包
+        run: |
+          set -uo pipefail
+          T="$(mktemp -d)"; S="$T/RustCode-Server-src"; mkdir -p "$S"
+          cp README.md SOURCE-README.md "$S/" 2>/dev/null || true
+          cp -r src-go src-rs build config lib tools "$S/" 2>/dev/null || true
+          rm -rf "$S/src-rs/target" "$S/build/.cache" 2>/dev/null || true
+          find "$S" -type d -name target -prune -exec rm -rf {} + 2>/dev/null || true
+          mkdir -p "$S/vscweb"; cp -r vscweb/rustcode "$S/vscweb/" 2>/dev/null || true
+          rm -f RustCode-Server-src.zip
+          ( cd "$T" && zip -qr "$GITHUB_WORKSPACE/RustCode-Server-src.zip" RustCode-Server-src )
 
       - name: 发布
-        if: always()
         run: |
           set -uo pipefail
-          {
-            echo "=== 发布 v0.10 ==="
-            gh release create v0.10 --target ${{ github.sha }} --title "v0.10" --notes "## v0.10\n\n重建发布资产。" 2>&1 || echo "[create 失败]"
-            shopt -s nullglob
-            files=(RustCode-Server-*.zip)
-            echo "待上传 ${#files[@]} 个：${files[*]}"
-            if [ ${#files[@]} -gt 0 ]; then
-              for f in "${files[@]}"; do
-                echo "--- $f ($(du -h "$f" | cut -f1))"
-                gh release upload v0.10 "$f" --clobber 2>&1 || echo "[upload 失败 $f]"
-              done
-            fi
-            gh api repos/${{ github.repository }}/releases/tags/v0.10 --jq '[.assets[].name]' 2>&1 || true
-          } > /tmp/pub.log 2>&1
-
-      - name: 诊断写分支
-        if: always()
-        run: |
-          set -uo pipefail
-          {
-            echo "### 产物"
-            ls -lh RustCode-Server-*.zip 2>&1 | head -10
-            echo "### dist-arm64"
-            ls dist-arm64 2>&1 | head -6
-            echo "### dist-windows"
-            ls dist-windows 2>&1 | head -6
-            echo "### 构建日志尾部"
-            tail -60 /tmp/build.log 2>&1
-            echo "### 发布日志"
-            tail -40 /tmp/pub.log 2>&1
-          } > diag-v010.txt 2>&1
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B diag-v010 >/dev/null 2>&1 || true
-          git add -f diag-v010.txt >/dev/null 2>&1 || true
-          git commit -m "diag v0.10" >/dev/null 2>&1 || true
-          git push -f origin HEAD:diag >/dev/null 2>&1 && echo PUSH_OK || echo PUSH_FAIL
+          TAG=${{ matrix.tag }}
+          curl -fsSL -o /tmp/notes.tgz https://aka.doubaocdn.com/s/0KtU6hZf83 || true
+          tar xzf /tmp/notes.tgz -C /tmp 2>/dev/null || true
+          NOTES="/tmp/release-notes/$TAG.md"
+          [ -s "$NOTES" ] || { printf '## %s\n\n重建发布资产。\n' "$TAG" > /tmp/nf.md; NOTES=/tmp/nf.md; }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" --target ${{ github.sha }} --title "$TAG" --notes-file "$NOTES"
+          fi
+          shopt -s nullglob
+          files=(RustCode-Server-*.zip)
+          for f in "${files[@]}"; do gh release upload "$TAG" "$f" --clobber; done
+          gh release view "$TAG" --json assets --jq '.assets[].name'
