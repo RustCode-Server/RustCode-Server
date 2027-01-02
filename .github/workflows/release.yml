@@ -1,0 +1,132 @@
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/release.yml
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        tag: [v2.1, v0.20, v0.19, v0.18, v0.17, v0.16, v0.15, v0.14, v0.13, v0.12, v0.11, v0.10]
+    env:
+      GOFLAGS: -mod=mod
+      RUSTCODE_CARGO_OFFLINE: ""
+      RUSTCODE_MINGW_ROOT: /tmp/winglib
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.tag }}
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: 工具链
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd zip
+          rustup target add \
+            x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+            armv7-unknown-linux-musleabihf i686-unknown-linux-musl \
+            x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm i686-pc-windows-gnullvm
+          rustc -vV
+
+      - name: Windows 导入库
+        if: hashFiles('build/build-matrix.sh') != ''
+        run: |
+          set -euo pipefail
+          base=https://repo.msys2.org/mingw
+          v=14.0.0.r98.g19f5121a2-1
+          nt() {
+            local url="$1" top="$2" dest="$3" tmp
+            tmp="$(mktemp -d)"
+            curl -fsSL -o "$tmp/p.tar.zst" "$url"
+            tar --zstd -xf "$tmp/p.tar.zst" -C "$tmp" "$top/lib"
+            mkdir -p "$dest"
+            cp -a "$tmp/$top/lib/." "$dest/"
+            rm -rf "$tmp"
+          }
+          nt "$base/mingw64/mingw-w64-x86_64-crt-$v-any.pkg.tar.zst" mingw64 /tmp/winglib/x64/mingw64/lib
+          nt "$base/mingw32/mingw-w64-i686-crt-$v-any.pkg.tar.zst" mingw32 /tmp/winglib/x86/mingw32/lib
+          nt "$base/clangarm64/mingw-w64-clang-aarch64-crt-$v-any.pkg.tar.zst" clangarm64 /tmp/winglib/arm64/clangarm64/lib
+
+      - name: 构建各平台
+        run: |
+          set -uo pipefail
+          chmod +x build/*.sh
+          if [ -f build/build-matrix.sh ]; then
+            for combo in "linux amd64" "linux arm64" "linux armv7" "linux 386" \
+                         "windows amd64" "windows arm64" "windows 386"; do
+              set -- $combo
+              echo "=== $1/$2 ==="
+              if bash ./build/build-matrix.sh "$1" "$2" > "/tmp/b-$1-$2.log" 2>&1; then
+                tail -2 "/tmp/b-$1-$2.log"
+              else
+                echo "::error title=build failed $1/$2::$(tail -c 800 /tmp/b-$1-$2.log | tr '\n' ' ' | tr -d '%')"
+                exit 1
+              fi
+            done
+            bash ./build/package-matrix.sh
+          else
+            echo "=== 旧版：arm64 ==="
+            bash ./build/build-arm64.sh 2>&1 | tail -5
+            echo "=== 旧版：windows x64 ==="
+            bash ./build/build-windows.sh 2>&1 | tail -5
+            bash ./build/package.sh 2>&1 | tail -5 || true
+          fi
+          echo "=== 产物 ==="
+          ls -lh RustCode-Server-*.zip || true
+
+      - name: 源码包
+        run: |
+          set -uo pipefail
+          T="$(mktemp -d)"
+          S="$T/RustCode-Server-src"
+          mkdir -p "$S"
+          cp README.md "$S/" 2>/dev/null || true
+          cp SOURCE-README.md "$S/" 2>/dev/null || true
+          cp -r src-go "$S/" 2>/dev/null || true
+          cp -r src-rs "$S/" 2>/dev/null || true
+          cp -r build config lib tools "$S/" 2>/dev/null || true
+          rm -rf "$S/src-rs/target" "$S/build/.cache"
+          find "$S" -type d -name target -prune -exec rm -rf {} + 2>/dev/null || true
+          mkdir -p "$S/vscweb"
+          cp -r vscweb/rustcode "$S/vscweb/" 2>/dev/null || true
+          cp vscweb/RUSTCODE_PATCHES.md vscweb/manifest.json "$S/vscweb/" 2>/dev/null || true
+          rm -f RustCode-Server-src.zip
+          ( cd "$T" && zip -qr "$GITHUB_WORKSPACE/RustCode-Server-src.zip" RustCode-Server-src )
+          ls -lh RustCode-Server-src.zip
+
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          curl -fsSL -o /tmp/notes.tgz https://aka.doubaocdn.com/s/0KtU6hZf83
+          tar xzf /tmp/notes.tgz -C /tmp
+          NOTES="/tmp/release-notes/${{ matrix.tag }}.md"
+          if [ ! -s "$NOTES" ]; then
+            printf '## %s\n\n重建发布资产。\n' "${{ matrix.tag }}" > /tmp/notes-fallback.md
+            NOTES=/tmp/notes-fallback.md
+          fi
+          gh release create ${{ matrix.tag }} --target ${{ github.sha }} \
+            --title "${{ matrix.tag }}" --notes-file "$NOTES" \
+            || gh release edit ${{ matrix.tag }} --notes-file "$NOTES"
+          shopt -s nullglob
+          files=(RustCode-Server-*.zip)
+          echo "待上传：${#files[@]} 个"
+          printf '%s\n' "${files[@]}"
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload ${{ matrix.tag }} "${files[@]}" --clobber
+          fi
+          gh release view ${{ matrix.tag }} --json assets --jq '.assets[].name'
