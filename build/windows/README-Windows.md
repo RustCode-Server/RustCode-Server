@@ -1,95 +1,94 @@
-# RustCode-Server · Windows 版说明
+# RustCode-Server · Windows package
 
-本目录是 Windows x64 的可运行包，只依赖 Windows 自带的组件，不需要装 Go / Rust / Node / Python。
+This directory is a runnable Windows package. It uses only components shipped with Windows; no Go / Rust / Node / Python installation is needed. The same layout is used for `windows-amd64`, `windows-arm64` and `windows-386` archives.
 
 ```
-RustCode-Server-Windows\
+RustCode-Server-windows-<arch>/
   bin\
-    rustcode-server.exe   Rust：静态文件服务 + WebSocket 转发（/ws/pty）
-    rustcode-go.exe       Go：会话与 PTY 管理（Windows 用 ConPTY）
-    rustcode-patch.exe    给 vscweb 打补丁（首次准备前端时用一次）
-    rustcode-icons.exe    生成品牌图标（可选）
-    rustcode-verify.exe   验收工具（可选）
-  config\rustcode.json    配置：端口、网络模式、shell、静态目录
-  start.bat               启动
-  logs\                   运行日志（自动创建）
-  vscweb\                 前端（已自带：原版产物 + 补丁 + 品牌图标）
+    rustcode-server.exe   Rust: static file server + WebSocket forwarding (/ws/pty)
+    rustcode-go.exe       Go: session and PTY management (ConPTY on Windows)
+    rustcode-patch.exe    patch vscweb (idempotent)
+    rustcode-icons.exe    generate brand icons (optional)
+    rustcode-verify.exe   verification tool (optional)
+  config\rustcode.json    ports, network mode, shell, static directory
+  start.bat               start script (supports --desktop)
+  logs\                   runtime logs (created automatically, English text)
+  vscweb\                 front end (already patched + brand icons)
 ```
 
-## 1. 系统要求
+## 1. Requirements
 
-- Windows 10 1809 及以上，或 Windows 11（ConPTY 从 1809 才有）
-- x64
+- Windows 10 1809 or later, or Windows 11 (ConPTY exists from 1809)
+- Matching architecture: amd64, arm64 or x86 (386)
 
-## 2. 前端目录（已自带）
+## 2. Front end directory (included)
 
-包内 `vscweb\` 就是完整前端，开箱可用，不需要再拉源码。
+`vscweb\` inside the package is already the complete front end and works out of the box.
 
-只有在你要换前端版本时才需要：把新的 `vscweb` 覆盖进来，然后跑一次补丁工具（幂等）：
+Only if you replace the front end with another VS Code Web build do you need to run the patch tool (idempotent):
 
 ```
 bin\rustcode-patch.exe
 bin\rustcode-icons.exe
 ```
 
-## 3. 启动
+## 3. Start
 
-双击 `start.bat`，或在终端里：
+Double-click `start.bat`, or from a terminal:
 
 ```
 start.bat
+start.bat --desktop
 ```
 
-启动后控制台会打印一行 `RUSTCODE_READY {...}`，里面有带 token 的访问地址，例如：
+The console prints the access URLs with a token, for example:
 
 ```
-http://127.0.0.1:8765/?token=xxxxxxxx
-http://192.168.1.23:8765/?token=xxxxxxxx
+RustCode-Server 2.3.0 listening on 0.0.0.0:8765
+Access URL: http://192.168.1.23:8765/?token=xxxxxxxx
+Access URL: http://127.0.0.1:8765/?token=xxxxxxxx
 ```
 
-第二条就是内网地址：同一局域网内的手机、平板、别的电脑，用这个地址就能打开同一个 IDE
-（不是只限本机）。token 每次启动都会变。
+The LAN address lets phones, tablets and other computers on the same network open the same IDE (it is not limited to the local machine). The token changes on every start unless `security.fixed_token` is configured.
 
-## 4. 网络模式
+## 4. Network mode
 
-`config\rustcode.json` 里 `network.mode`：
+`network.mode` in `config\rustcode.json`:
 
-| 值 | 含义 |
+| Value | Meaning |
 | --- | --- |
-| `loopback` | 只监听 127.0.0.1，仅本机可访问 |
-| `lan` | 监听 0.0.0.0，同一内网可访问（默认） |
-| `any` | 监听 0.0.0.0，公网可达（需要自己保证 token 不外泄） |
+| `loopback` | listen on 127.0.0.1 only, local machine only |
+| `lan` | listen on 0.0.0.0, reachable on the local network (default) |
+| `any` | listen on 0.0.0.0, potentially reachable from the internet (keep the token secret) |
 
-`lan` / `any` 强制要求 `security.token = true`，否则拒绝启动。
+`lan` / `any` require `security.token = true`; otherwise the server refuses to start.
 
-Windows 防火墙第一次会弹窗，要允许 `rustcode-server.exe` 访问专用网络，否则内网设备连不上。
+Windows Firewall prompts on first run. Allow `rustcode-server.exe` on private networks, or LAN devices cannot connect.
 
-## 5. 终端用的是哪个 shell
+## 5. Which shell the terminal uses
 
-默认 `cmd.exe`。改成 PowerShell 7：
+Default is `cmd.exe`. To use PowerShell 7:
 
 ```json
 "windows_shell": "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
 ```
 
-Windows 版终端走 ConPTY，`vim`、`top`（GOW/Cygwin 版）、`ssh` 这类全屏程序可以正常用。
+The Windows terminal runs over ConPTY, so full-screen programs such as `vim`, `top` (GOW/Cygwin) and `ssh` work.
 
-## 6. 已知限制（务必先看）
+## 6. Known limitations (read first)
 
-- **Windows 侧的 ConPTY 代码没有在真机上验证过**：本项目在 Linux 上交叉编译，能编出 PE32+ 可执行文件，
-  但没有 Windows 机器实跑。第一次跑如果终端不工作，看 `logs\go.log`，把报错发我。
-- Rust 二进制用 `panic=abort` + 符号桩链接（`tools/unwind-stub`），所以 Rust 侧 panic 会直接退出进程而不是展开栈；
-  Go 侧会检测到子进程退出并打印日志。
-- 单个 Rust 进程同时服务静态文件和 `/ws/pty` 转发；Go 只监听 127.0.0.1，不对外暴露。
-- 包里的 `vscweb` 已含终端桥补丁与品牌图标；如果被替换成原版，必须重跑 `bin\rustcode-patch.exe`。
+- **The Windows side has not been run on real Windows hardware by the maintainer**: it is cross-compiled on Linux into PE32+ executables. If the terminal does not work on first run, check `logs\go.log` (English logs) and share the error.
+- Rust binaries link with `panic=abort` plus symbol stubs (`tools/unwind-stub`), so a Rust panic exits the process instead of unwinding; Go detects the child exit and logs it.
+- One Rust process serves static files and forwards `/ws/pty`; Go listens on 127.0.0.1 only and is never exposed.
+- `vscweb` included in the package already has the terminal bridge patch and brand icons; if replaced with stock files, rerun `bin\rustcode-patch.exe`.
 
-## 7. 从源码重新构建
+## 7. Rebuild from source
 
-在项目根目录（需要 Go、Rust、MSYS2 的 mingw64 导入库）：
+From the project root (needs Go, Rust, and the MSYS2 mingw import libraries):
 
 ```
-bash build/build-windows.sh
+bash build/build-matrix.sh windows amd64
+bash build/package-matrix.sh windows amd64
 ```
 
-Windows 本机也可以构建：装 rustup + Go + MSYS2，设 `RUSTCODE_MINGW_LIB=C:\msys64\mingw64\lib` 后跑同一个脚本。
-用 MSVC 工具链时把目标换成 `x86_64-pc-windows-msvc` 并去掉 `-L` 相关参数。
+Windows can build natively too: install rustup + Go + MSYS2, set `RUSTCODE_MINGW_LIB=C:\msys64\mingw64\lib`, then run the same script. When using the MSVC toolchain, switch the target to `x86_64-pc-windows-msvc` and drop the `-L` related flags.
