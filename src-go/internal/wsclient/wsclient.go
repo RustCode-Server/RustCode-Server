@@ -50,10 +50,10 @@ func Dial(rawURL string, timeout time.Duration) (*Conn, error) {
 func DialOrigin(rawURL string, timeout time.Duration, origin string) (*Conn, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil, fmt.Errorf("解析地址失败: %w", err)
+		return nil, fmt.Errorf("failed to parse URL: %w", err)
 	}
 	if u.Scheme != "ws" {
-		return nil, fmt.Errorf("只支持 ws:// 地址，收到 %q", u.Scheme)
+		return nil, fmt.Errorf("only ws:// URLs are supported, got %q", u.Scheme)
 	}
 
 	host := u.Host
@@ -63,7 +63,7 @@ func DialOrigin(rawURL string, timeout time.Duration, origin string) (*Conn, err
 	dialer := net.Dialer{Timeout: timeout}
 	raw, err := dialer.Dial("tcp", host)
 	if err != nil {
-		return nil, fmt.Errorf("连接 %s 失败: %w", host, err)
+		return nil, fmt.Errorf("failed to connect to %s: %w", host, err)
 	}
 
 	var nonce [16]byte
@@ -91,18 +91,18 @@ func DialOrigin(rawURL string, timeout time.Duration, origin string) (*Conn, err
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
 		raw.Close()
-		return nil, fmt.Errorf("读取握手响应失败: %w", err)
+		return nil, fmt.Errorf("failed to read handshake response: %w", err)
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		raw.Close()
-		return nil, fmt.Errorf("握手被拒绝: %s %s", resp.Status, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("handshake rejected: %s %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 
 	want := acceptKey(key)
 	if got := resp.Header.Get("Sec-WebSocket-Accept"); got != want {
 		raw.Close()
-		return nil, errors.New("Sec-WebSocket-Accept 校验失败")
+		return nil, errors.New("Sec-WebSocket-Accept verification failed")
 	}
 
 	return &Conn{conn: raw, br: br}, nil
@@ -123,7 +123,7 @@ func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	if c.dead {
-		return errors.New("连接已关闭")
+		return errors.New("connection closed")
 	}
 
 	head := make([]byte, 0, 14)
@@ -191,7 +191,7 @@ func (c *Conn) ReadMessage() (byte, []byte, error) {
 			return opClose, payload, io.EOF
 		case opText, opBinary:
 			if inFrag {
-				return 0, nil, errors.New("协议错误：分片中收到新的数据帧")
+				return 0, nil, errors.New("protocol error: new data frame received during fragmentation")
 			}
 			if fin {
 				return opcode, payload, nil
@@ -201,14 +201,14 @@ func (c *Conn) ReadMessage() (byte, []byte, error) {
 			buf = payload
 		case opContinuation:
 			if !inFrag {
-				return 0, nil, errors.New("协议错误：收到无起始的续帧")
+				return 0, nil, errors.New("protocol error: continuation frame without a start frame")
 			}
 			buf = append(buf, payload...)
 			if fin {
 				return msgOp, buf, nil
 			}
 		default:
-			return 0, nil, fmt.Errorf("不支持的 opcode 0x%X", opcode)
+			return nil, nil, fmt.Errorf("unsupported opcode 0x%X", opcode)
 		}
 	}
 }
@@ -239,7 +239,7 @@ func (c *Conn) readFrame() (bool, byte, []byte, error) {
 		length = binary.BigEndian.Uint64(ext[:])
 	}
 	if length > 64*1024*1024 {
-		return false, 0, nil, fmt.Errorf("帧过大: %d 字节", length)
+		return false, 0, nil, fmt.Errorf("frame too large: %d bytes", length)
 	}
 
 	var mask [4]byte
@@ -267,7 +267,7 @@ func (c *Conn) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
-	_ = c.writeFrame(opClose, []byte{0x03, 0xE8})
+	_ = c.writeFrame(opClose, []byte{0x03, 0x08})
 	c.dead = true
 	return c.conn.Close()
 }

@@ -24,7 +24,7 @@ import (
 
 func main() {
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "用法: rustcode-verify pty <token> [wsUrl] | rustcode-verify browser <url> [cdpPort]")
+		fmt.Fprintln(os.Stderr, "usage: rustcode-verify pty <token> [wsUrl] | rustcode-verify browser <url> [cdpPort]")
 		os.Exit(2)
 	}
 
@@ -35,7 +35,7 @@ func main() {
 	case "browser":
 		err = verifyBrowser(os.Args[2], argOr(os.Args, 3, "9222"))
 	default:
-		fmt.Fprintf(os.Stderr, "未知子命令: %s\n", os.Args[1])
+		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", os.Args[1])
 		os.Exit(2)
 	}
 	if err != nil {
@@ -79,7 +79,7 @@ func verifyPty(token, wsURL string) error {
 
 	// 整体硬超时：到时直接判失败，避免读阻塞拖死整个验收。
 	timer := time.AfterFunc(20*time.Second, func() {
-		fmt.Fprintln(os.Stderr, "[verify][FAIL] 超时（20s）")
+		fmt.Fprintln(os.Stderr, "[verify][FAIL] timed out (20s)")
 		os.Exit(1)
 	})
 	defer timer.Stop()
@@ -122,7 +122,7 @@ loop:
 
 		switch msg.Type {
 		case "hello":
-			fmt.Printf("[verify] 服务端: version=%s shell=%s\n", msg.Version, msg.Shell)
+			fmt.Printf("[verify] server: version=%s shell=%s\n", msg.Version, msg.Shell)
 			// 收到 hello 后再建会话，避免和握手抢时序。
 			if !created && !sentCreate {
 				sentCreate = true
@@ -135,7 +135,7 @@ loop:
 			}
 		case "pty.created":
 			created = true
-			fmt.Printf("[verify] pty 已创建 id=%s pid=%d cwd=%s\n", msg.ID, msg.PID, msg.Cwd)
+			fmt.Printf("[verify] pty created id=%s pid=%d cwd=%s\n", msg.ID, msg.PID, msg.Cwd)
 			go runSteps(msg.ID)
 		case "pty.output":
 			raw, err := base64.StdEncoding.DecodeString(msg.Data)
@@ -149,7 +149,7 @@ loop:
 			gotSize = sizeRe.MatchString(text)
 			if gotHello && gotChinese && gotSize && created && !sentClose {
 				sentClose = true
-				fmt.Println("[verify] 收到 hello 与中文测试，且 resize 后 stty size = 30 100")
+				fmt.Println("[verify] received hello and the Chinese test string, and stty size = 30 100 after resize")
 				send(map[string]any{"type": "pty.close", "id": msg.ID})
 			}
 		case "pty.exit":
@@ -161,17 +161,17 @@ loop:
 			if msg.Signal != nil {
 				sig = *msg.Signal
 			}
-			fmt.Printf("[verify] pty 退出 code=%d signal=%d\n", code, sig)
+			fmt.Printf("[verify] pty exited code=%d signal=%d\n", code, sig)
 			break loop
 		case "pty.error":
-			fmt.Printf("[verify] 服务端错误: %s\n", msg.Message)
+			fmt.Printf("[verify] server error: %s\n", msg.Message)
 		}
 	}
 
-	fmt.Println("[verify] 终端输出片段:\n" + sanitizeOutput(output.String()))
+	fmt.Println("[verify] terminal output snippet:\n" + sanitizeOutput(output.String()))
 
 	if !(created && exited && gotHello && gotChinese && gotSize) {
-		return fmt.Errorf("断言失败 created=%v exited=%v hello=%v 中文=%v resize=%v",
+		return fmt.Errorf("assertion failed created=%v exited=%v hello=%v chinese=%v resize=%v",
 			created, exited, gotHello, gotChinese, gotSize)
 	}
 	fmt.Println("[verify] PASS")

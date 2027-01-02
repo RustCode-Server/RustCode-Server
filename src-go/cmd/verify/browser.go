@@ -58,21 +58,21 @@ func verifyBrowser(url, cdpPort string) error {
 		time.Sleep(1 * time.Second)
 	}
 	if !ready {
-		return fmt.Errorf("workbench 未在 90s 内加载，最近日志:\n%s", client.tailLogs(40))
+		return fmt.Errorf("workbench did not load within 90s; recent log:\n%s", client.tailLogs(40))
 	}
-	fmt.Println("[browser] workbench 已加载")
+	fmt.Println("[browser] workbench loaded")
 
 	backendLog := ""
 	for _, l := range client.logs {
-		if strings.Contains(l, "本地 pty 后端已注册") {
+		if strings.Contains(l, "local pty backend registered") || strings.Contains(l, "本地 pty 后端已注册") {
 			backendLog = l
 			break
 		}
 	}
 	if backendLog == "" {
-		backendLog = "(未捕获到)"
+		backendLog = "(not captured)"
 	}
-	fmt.Println("[browser] 后端注册日志:", backendLog)
+	fmt.Println("[browser] backend registration log:", backendLog)
 
 	// 2) Ctrl+` 打开原版终端面板
 	key := map[string]any{
@@ -104,9 +104,9 @@ func verifyBrowser(url, cdpPort string) error {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	fmt.Println("[browser] 原版面板中出现 xterm:", hasTerminal)
+	fmt.Println("[browser] xterm appeared in the stock panel:", hasTerminal)
 	if !hasTerminal {
-		return fmt.Errorf("终端未出现，最近日志:\n%s", client.tailLogs(30))
+		return fmt.Errorf("terminal did not appear; recent log:\n%s", client.tailLogs(30))
 	}
 
 	// 4) 输入 echo hello
@@ -144,11 +144,11 @@ func verifyBrowser(url, cdpPort string) error {
 		panel = truthy(v)
 	}
 
-	fmt.Println("[browser] 底部 Panel 存在:", panel)
-	fmt.Println("[browser] 终端屏幕文本:\n" + firstLines(text, 12))
+	fmt.Println("[browser] bottom Panel exists:", panel)
+	fmt.Println("[browser] terminal screen text:\n" + firstLines(text, 12))
 
 	if !(hasTerminal && panel && strings.Contains(text, "hello") && strings.Contains(text, "echo hello")) {
-		return fmt.Errorf("断言失败，最近日志:\n%s", client.tailLogs(30))
+		return fmt.Errorf("assertion failed; recent log:\n%s", client.tailLogs(30))
 	}
 	fmt.Println("[browser] PASS")
 	return nil
@@ -175,7 +175,7 @@ func findTarget(port string) (*cdpTarget, error) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	return nil, fmt.Errorf("找不到 Chromium 的调试目标（端口 %s）", port)
+	return nil, fmt.Errorf("cannot find a Chromium debugging target (port %s)", port)
 }
 
 func dialCDP(wsURL string) (*cdpClient, error) {
@@ -225,7 +225,7 @@ func (c *cdpClient) call(method string, params map[string]any) (json.RawMessage,
 
 		if reply.ID == id {
 			if len(reply.Error) > 0 && string(reply.Error) != "null" {
-				return nil, fmt.Errorf("CDP %s 失败: %s", method, string(reply.Error))
+				return nil, fmt.Errorf("CDP %s failed: %s", method, string(reply.Error))
 			}
 			return reply.Result, nil
 		}
@@ -234,7 +234,7 @@ func (c *cdpClient) call(method string, params map[string]any) (json.RawMessage,
 			c.collectEvent(reply)
 		}
 	}
-	return nil, fmt.Errorf("CDP %s 超时", method)
+	return nil, fmt.Errorf("CDP %s timed out", method)
 }
 
 // collectEvent 收集控制台与异常事件，便于失败时定位。
@@ -301,7 +301,7 @@ func (c *cdpClient) evaluate(expression string) (any, error) {
 		return nil, err
 	}
 	if len(parsed.ExceptionDetails) > 0 && string(parsed.ExceptionDetails) != "null" {
-		return nil, fmt.Errorf("evaluate 异常: %s", string(parsed.ExceptionDetails))
+		return nil, fmt.Errorf("evaluate exception: %s", string(parsed.ExceptionDetails))
 	}
 	return parsed.Result.Value, nil
 }

@@ -32,7 +32,7 @@ const (
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "[patch][错误] %v\n", err)
+		fmt.Fprintf(os.Stderr, "[patch][error] %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -48,11 +48,11 @@ func run() error {
 
 	rawBundle, err := os.ReadFile(bundlePath)
 	if err != nil {
-		return fmt.Errorf("读取 bundle 失败 %s: %w", bundlePath, err)
+		return fmt.Errorf("failed to read bundle %s: %w", bundlePath, err)
 	}
 	rawBridge, err := os.ReadFile(bridgePath)
 	if err != nil {
-		return fmt.Errorf("读取桥接脚本失败 %s: %w", bridgePath, err)
+		return fmt.Errorf("failed to read bridge script %s: %w", bridgePath, err)
 	}
 
 	source := string(rawBundle)
@@ -63,18 +63,18 @@ func run() error {
 		start := strings.Index(source, beginMarker)
 		endIdx := strings.LastIndex(source, endMarker)
 		if endIdx < start {
-			return fmt.Errorf("bundle 中存在 BEGIN 但没有对应的 END，已停止，不写入任何内容")
+			return fmt.Errorf("found BEGIN without a matching END in the bundle; aborting without writing anything")
 		}
 		source = source[:start] + source[endIdx+len(endMarker):]
 		source = strings.Replace(source, anchorPatched, anchorOriginal, 1)
-		fmt.Println("[patch] 已移除旧补丁")
+		fmt.Println("[patch] removed old patch")
 	}
 
 	// 2) 注入注册调用
 	count := strings.Count(source, anchorOriginal)
 	if count != 1 {
 		return fmt.Errorf(
-			"注入点匹配到 %d 处，期望 1 处。说明 vscweb 的版本与预期不一致，已停止，不写入任何内容",
+			"injection point matched %d places, expected 1. The vscweb bundle does not match what this tool expects; aborting without writing anything",
 			count,
 		)
 	}
@@ -91,10 +91,10 @@ func run() error {
 	source += header + bridge + "\n" + endMarker + "\n"
 
 	if err := os.WriteFile(bundlePath, []byte(source), 0o644); err != nil {
-		return fmt.Errorf("写回 bundle 失败: %w", err)
+		return fmt.Errorf("failed to write bundle back: %w", err)
 	}
 
-	fmt.Printf("[patch] 已写入 %s（原始大小之外的增量: %d 字节桥接代码）\n", bundlePath, len(bridge))
+	fmt.Printf("[patch] wrote %s (bridge code added beyond original size: %d bytes)\n", bundlePath, len(bridge))
 	return nil
 }
 
@@ -115,7 +115,7 @@ func projectRoot() (string, error) {
 	if wd, err := os.Getwd(); err == nil && isRoot(wd) {
 		return wd, nil
 	}
-	return "", fmt.Errorf("无法定位项目根目录（需要在 dist/ 下运行，或在项目根目录执行）")
+	return "", fmt.Errorf("cannot locate project root (run from dist/ or from the project root)")
 }
 
 func isRoot(dir string) bool {
