@@ -20,7 +20,6 @@ jobs:
         tag: [v0.10]
     env:
       GOFLAGS: -mod=mod
-      RUSTCODE_CARGO_OFFLINE: ""
       RUSTCODE_MINGW_ROOT: /tmp/winglib
       RUSTCODE_MINGW_LIB: /tmp/winglib/x64/mingw64/lib
       GH_TOKEN: ${{ github.token }}
@@ -121,32 +120,36 @@ PATCH
             NOTES=/tmp/nf.md
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES" || true
+            gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES" || echo "edit 失败"
           else
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$NOTES" || true
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$NOTES" || echo "create 失败"
           fi
           shopt -s nullglob
           files=(RustCode-Server-*.zip)
           echo "待上传 ${#files[@]} 个：${files[*]}"
           if [ ${#files[@]} -gt 0 ]; then gh release upload "$TAG" "${files[@]}" --clobber || echo "upload 失败"; fi
 
-      - name: 诊断（写入 issue + release 资产）
+      - name: 诊断（写入 diag 分支）
         if: always()
         run: |
           {
             echo "=== 产物 ==="
             ls -lh RustCode-Server-*.zip 2>&1 | head -10
-            echo "=== dist 目录 ==="
-            ls dist-arm64 2>&1 | head -10
-            ls dist-windows 2>&1 | head -10
-            echo "=== package 日志末尾 ==="
-            tail -25 /tmp/package.log 2>&1
-            echo "=== build-windows 日志末尾 ==="
-            tail -15 /tmp/build-windows.log 2>&1
+            echo "=== dist-arm64 ==="
+            ls dist-arm64 2>&1 | head -8
+            echo "=== dist-windows ==="
+            ls dist-windows 2>&1 | head -8
+            echo "=== package 日志 ==="
+            tail -30 /tmp/package.log 2>&1
+            echo "=== build-windows 日志 ==="
+            tail -20 /tmp/build-windows.log 2>&1
             echo "=== release 资产 ==="
             gh release view v0.10 --json assets --jq '.assets[].name' 2>&1 | head -20
-          } > /tmp/diag.log 2>&1
-          head -c 5500 /tmp/diag.log > /tmp/diag.body
-          cat /tmp/diag.body
-          gh issue create --title "diag v0.10" --body-file /tmp/diag.body || echo "issue 创建失败"
-          gh release upload v0.10 /tmp/diag.log --clobber || echo "资产上传诊断失败"
+          } > "$GITHUB_WORKSPACE/diag.log" 2>&1
+          head -40 "$GITHUB_WORKSPACE/diag.log"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B diag-v010
+          git add -f diag.log
+          git commit -m "diag v0.10" || true
+          git push -f origin HEAD:diag 2>&1 | tail -3
