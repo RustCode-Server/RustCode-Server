@@ -21,9 +21,11 @@
 	var LS_EXPAND = "rustcode.fs.expand";
 	var ROOT_ID = "rcs-fs-root";
 	var EDIT_ID = "rcs-fs-edit";
+	var PICK_ID = "rcs-fs-picker";
 
 	var state = {
 		root: "",
+		home: "",
 		open: {},      // path -> true，哪些目录是展开的
 		cur: "",       // 当前编辑的文件
 		dirty: false,
@@ -174,6 +176,43 @@
 		"font-size:13px;opacity:.75;padding:24px;text-align:center}",
 		"#" + EDIT_ID + " .rcs-fe-foot{display:flex;align-items:center;gap:10px;padding:3px 10px;font-size:11px;",
 		"border-top:1px solid var(--vscode-panel-border,rgba(128,128,128,.22));opacity:.75}",
+		/* 顶部路径选择框（接管「打开文件夹 / 打开文件」） */
+		"#" + PICK_ID + "{position:fixed;top:46px;left:50%;transform:translateX(-50%);z-index:2000;",
+		"width:min(620px,88vw);max-height:66vh;display:flex;flex-direction:column;font-size:12px;",
+		"background:var(--vscode-quickInput-background,#252526);",
+		"color:var(--vscode-quickInput-foreground,#ccc);",
+		"border:1px solid var(--vscode-widget-border,rgba(128,128,128,.35));border-radius:6px;",
+		"box-shadow:0 8px 28px rgba(0,0,0,.5);overflow:hidden}",
+		"#" + PICK_ID + " .rcs-pk-head{display:flex;align-items:center;gap:8px;padding:8px 10px;",
+		"border-bottom:1px solid var(--vscode-panel-border,rgba(128,128,128,.22))}",
+		"#" + PICK_ID + " .rcs-pk-title{font-weight:600;flex:1;min-width:0}",
+		"#" + PICK_ID + " .rcs-pk-close{border:none;background:transparent;color:inherit;cursor:pointer;",
+		"font-size:13px;line-height:1;padding:3px 6px;border-radius:3px}",
+		"#" + PICK_ID + " .rcs-pk-close:hover{background:var(--vscode-toolbar-hoverBackground,rgba(90,93,94,.31))}",
+		"#" + PICK_ID + " .rcs-pk-path{width:calc(100% - 20px);margin:8px 10px 0;padding:4px 6px;",
+		"background:var(--vscode-input-background,#3c3c3c);color:inherit;border-radius:3px;",
+		"border:1px solid var(--vscode-input-border,transparent);",
+		"font-family:var(--vscode-editor-font-family,monospace);font-size:11px;outline:none}",
+		"#" + PICK_ID + " .rcs-pk-list{flex:1;min-height:0;overflow:auto;margin:6px 10px 0;padding:2px;",
+		"border:1px solid var(--vscode-panel-border,rgba(128,128,128,.22));border-radius:3px}",
+		"#" + PICK_ID + " .rcs-pk-row{display:flex;align-items:center;gap:6px;height:24px;padding:0 6px;",
+		"cursor:pointer;border-radius:3px;white-space:nowrap;overflow:hidden}",
+		"#" + PICK_ID + " .rcs-pk-row:hover{background:var(--vscode-list-hoverBackground,rgba(90,93,94,.31))}",
+		"#" + PICK_ID + " .rcs-pk-row.sel{background:var(--vscode-list-activeSelectionBackground,#094771);",
+		"color:var(--vscode-list-activeSelectionForeground,#fff)}",
+		"#" + PICK_ID + " .rcs-pk-row .codicon{font-size:14px;opacity:.9}",
+		"#" + PICK_ID + " .rcs-pk-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}",
+		"#" + PICK_ID + " .rcs-pk-msg{padding:6px 10px 0;font-size:11px;opacity:.72;min-height:16px}",
+		"#" + PICK_ID + " .rcs-pk-msg.bad{color:var(--vscode-errorForeground,#f48771);opacity:1}",
+		"#" + PICK_ID + " .rcs-pk-foot{display:flex;align-items:center;gap:8px;padding:8px 10px;",
+		"border-top:1px solid var(--vscode-panel-border,rgba(128,128,128,.22));margin-top:6px}",
+		"#" + PICK_ID + " .rcs-pk-foot .sp{flex:1}",
+		"#" + PICK_ID + " .rcs-pk-btn{border:1px solid transparent;border-radius:3px;padding:4px 12px;",
+		"cursor:pointer;font-size:12px;background:var(--vscode-button-background,#0e639c);",
+		"color:var(--vscode-button-foreground,#fff)}",
+		"#" + PICK_ID + " .rcs-pk-btn.ghost{background:transparent;color:inherit;",
+		"border-color:var(--vscode-panel-border,rgba(128,128,128,.4))}",
+		"#" + PICK_ID + " .rcs-pk-btn[disabled]{opacity:.5;cursor:default}",
 	].join("");
 
 	var root = null;
@@ -543,25 +582,238 @@
 		state.dirty = false;
 	}
 
+	/* ---------------- 顶部路径选择框：点「打开文件夹 / 打开文件」就在这里选 ---------------- */
+
+	function closePicker() {
+		var old = document.getElementById(PICK_ID);
+		if (old) old.remove();
+	}
+
+	function showPicker(kind, startAt) {
+		closePicker();
+		var mode = kind === "file" ? "file" : "dir";
+		var cur = startAt || state.root || "/";
+		var sel = mode === "dir" ? cur : "";
+		var rows = [];
+
+		var box = el("div", null);
+		box.id = PICK_ID;
+		box.innerHTML =
+			'<div class="rcs-pk-head">' +
+			'  <span class="codicon codicon-' + (mode === "dir" ? "folder-opened" : "go-to-file") + '"></span>' +
+			'  <span class="rcs-pk-title">' +
+			(mode === "dir" ? "打开文件夹（服务器上的目录）" : "打开文件（服务器上的文件）") + "</span>" +
+			'  <button class="rcs-pk-close" title="关闭（Esc）">✕</button>' +
+			"</div>" +
+			'<input class="rcs-pk-path" spellcheck="false" autocomplete="off">' +
+			'<div class="rcs-pk-list"></div>' +
+			'<div class="rcs-pk-msg"></div>' +
+			'<div class="rcs-pk-foot">' +
+			'  <button class="rcs-pk-btn ghost" data-act="up">▲ 上一级</button>' +
+			'  <button class="rcs-pk-btn ghost" data-act="home">主目录</button>' +
+			'  <span class="sp"></span>' +
+			'  <button class="rcs-pk-btn ghost" data-act="cancel">取消</button>' +
+			'  <button class="rcs-pk-btn" data-act="ok">' +
+			(mode === "dir" ? "打开此文件夹" : "打开") + "</button>" +
+			"</div>";
+
+		var input = box.querySelector(".rcs-pk-path");
+		var listEl = box.querySelector(".rcs-pk-list");
+		var msgEl = box.querySelector(".rcs-pk-msg");
+
+		function msg(text, bad) {
+			msgEl.textContent = text || (mode === "dir"
+				? "选中一个文件夹后点「打开此文件夹」；双击目录进入，回车确认"
+				: "双击目录进入，选中文件后点「打开」；也可直接输入完整路径回车");
+			msgEl.className = bad ? "rcs-pk-msg bad" : "rcs-pk-msg";
+		}
+
+		function highlight(path) {
+			sel = path || "";
+			rows.forEach(function (r) {
+				r.classList.toggle("sel", r.dataset.path === sel);
+			});
+			var picked = rows.filter(function (r) { return r.dataset.path === sel; })[0];
+			if (picked) {
+				var top = picked.offsetTop;
+				var h = listEl.clientHeight;
+				if (top < listEl.scrollTop) listEl.scrollTop = top;
+				else if (top + 24 > listEl.scrollTop + h) listEl.scrollTop = top + 24 - h;
+			}
+		}
+
+		function enter(dir) {
+			input.value = dir;
+			get("list", { path: dir }).then(function (data) {
+				var list = (data.entries || []).filter(function (e) {
+					return mode === "dir" ? e.dir : true;
+				});
+				listEl.innerHTML = "";
+				rows = [];
+				if (mode === "dir") {
+					// 首行代表「就在这一层打开」，默认选中，打开时用它
+					var selfRow = el("div", "rcs-pk-row");
+					selfRow.dataset.path = dir;
+					selfRow.dataset.dir = "1";
+					selfRow.dataset.self = "1";
+					selfRow.innerHTML = '<span class="codicon codicon-folder-opened"></span>' +
+						'<span class="rcs-pk-name"></span>';
+					selfRow.querySelector(".rcs-pk-name").textContent = "（就在这一层打开：" + dir + "）";
+					selfRow.addEventListener("click", function () { highlight(dir); });
+					selfRow.addEventListener("dblclick", function () { doOk(); });
+					listEl.appendChild(selfRow);
+					rows.push(selfRow);
+				}
+				list.forEach(function (e) {
+					var row = el("div", "rcs-pk-row");
+					row.dataset.path = e.path;
+					row.dataset.dir = e.dir ? "1" : "0";
+					row.innerHTML =
+						'<span class="codicon codicon-' + (e.dir ? "folder" : "file") + '"></span>' +
+						'<span class="rcs-pk-name"></span>';
+					row.querySelector(".rcs-pk-name").textContent = e.name;
+					row.addEventListener("click", function () { highlight(e.path); });
+					row.addEventListener("dblclick", function () {
+						if (e.dir) {
+							enter(e.path);
+						} else {
+							openFile(e.path);
+							closePicker();
+						}
+					});
+					listEl.appendChild(row);
+					rows.push(row);
+				});
+				if (!rows.length) {
+					var empty = el("div", "rcs-pk-row");
+					empty.style.opacity = ".6";
+					empty.style.cursor = "default";
+					empty.textContent = mode === "dir" ? "（这一层没有子文件夹）" : "（空目录）";
+					listEl.appendChild(empty);
+				}
+				highlight(mode === "dir" ? dir : "");
+				msg();
+			}).catch(function (e) {
+				msg(e.message, true);
+			});
+		}
+
+		function doOk() {
+			if (mode === "dir") {
+				var target = sel || input.value.trim() || cur;
+				if (!target) return;
+				setRoot(target);
+				say("已打开文件夹：" + target, false);
+				closePicker();
+				return;
+			}
+			if (sel) {
+				openFile(sel);
+				closePicker();
+				return;
+			}
+			var p = input.value.trim();
+			if (!p) {
+				msg("先选中一个文件", true);
+				return;
+			}
+			openFile(p);
+			closePicker();
+		}
+
+		box.querySelector(".rcs-pk-close").addEventListener("click", closePicker);
+		box.addEventListener("click", function (ev) {
+			var btn = ev.target.closest("[data-act]");
+			if (!btn) return;
+			var act = btn.dataset.act;
+			if (act === "cancel") closePicker();
+			else if (act === "ok") doOk();
+			else if (act === "up") enter(parentOf(input.value.trim() || cur));
+			else if (act === "home") enter(state.home || "/");
+		});
+
+		input.addEventListener("keydown", function (ev) {
+			if (ev.key === "Enter") {
+				ev.preventDefault();
+				enter(this.value.trim() || "/");
+			} else if (ev.key === "Escape") {
+				ev.preventDefault();
+				closePicker();
+			}
+		});
+
+		box.addEventListener("keydown", function (ev) {
+			if (ev.target === input) return;
+			if (ev.key === "Escape") {
+				ev.preventDefault();
+				closePicker();
+			} else if (ev.key === "Enter") {
+				ev.preventDefault();
+				doOk();
+			} else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+				ev.preventDefault();
+				var idx = -1;
+				for (var i = 0; i < rows.length; i++) {
+					if (rows[i].dataset.path === sel) idx = i;
+				}
+				var next = ev.key === "ArrowDown" ? idx + 1 : idx - 1;
+				if (next < 0) next = 0;
+				if (next >= rows.length) next = rows.length - 1;
+				if (rows[next]) highlight(rows[next].dataset.path);
+			}
+		});
+
+		document.body.appendChild(box);
+		input.value = cur;
+		enter(cur);
+		setTimeout(function () {
+			input.focus();
+			input.select();
+		}, 30);
+		return box;
+	}
+
 	/* ---------------- 接管「打开文件夹」 ---------------- */
 
 	function interceptPickers() {
-		// 浏览器目录/文件选择器只能碰客户端，服务端场景必失败：直接接管
+		// 浏览器目录/文件选择器只能碰客户端，服务端场景必失败：
+		// 改成在页面顶部弹出服务器路径选择框，选完由我们打开（原生 handle 流程挂起，不报错）
 		function blocked(kind) {
 			return function () {
-				focusExplorer();
-				say("文件管理器在左侧：点目录选中，双击把它设为工作区（不再询问浏览器本地目录）", false);
-				// 返回一个永不 resolve 的 Promise：原生逻辑挂起，不会抛「找不到文件夹」错误
+				showPicker(kind === "dir" ? "dir" : "file");
 				return new Promise(function () {});
 			};
 		}
 		try {
 			window.showDirectoryPicker = blocked("dir");
 			window.showOpenFilePicker = blocked("file");
-			window.showSaveFilePicker = blocked("file");
+			window.showSaveFilePicker = function () {
+				focusExplorer();
+				say("「另存为」请用左侧文件管理器：右键新建或点开文件改完 Ctrl+S", false);
+				return new Promise(function () {});
+			};
 		} catch (e) {
 			/* 某些浏览器只读属性，忽略 */
 		}
+	}
+
+	/* 原生欢迎页 / 菜单里的「Open Folder」在 web 版点了没反应（既不弹框也不报错），
+	   这里直接接管它的点击：换成我们顶部的服务器文件夹选择框。 */
+	function interceptOpenFolder() {
+		document.addEventListener("click", function (ev) {
+			var t = ev.target;
+			if (!t || !t.closest) return;
+			var node = t.closest("a, button, .monaco-button, .action-label, .monaco-list-row");
+			if (!node) return;
+			var label = (node.innerText || node.textContent || "").replace(/\s+/g, " ").trim();
+			if (!label || label.length > 40) return;
+			var folder = /^(Open Folder|打开文件夹)\s*[.…]?$/i.test(label) || /^add (a )?folder$/i.test(label);
+			var file = /^(Open File|打开文件)\s*[.…]?$/i.test(label);
+			if (!folder && !file) return;
+			ev.preventDefault();
+			ev.stopPropagation();
+			showPicker(folder ? "dir" : "file");
+		}, true);
 	}
 
 	function focusExplorer() {
@@ -595,6 +847,10 @@
 			'    <span class="codicon codicon-arrow-up"></span></button>' +
 			'  <button class="rcs-fs-btn" data-act="refresh" title="刷新">' +
 			'    <span class="codicon codicon-refresh"></span></button>' +
+			'  <button class="rcs-fs-btn" data-act="openfolder" title="打开文件夹（服务器）">' +
+			'    <span class="codicon codicon-folder-opened"></span></button>' +
+			'  <button class="rcs-fs-btn" data-act="openfile" title="打开文件（服务器）">' +
+			'    <span class="codicon codicon-go-to-file"></span></button>' +
 			'  <button class="rcs-fs-btn" data-act="newdir" title="新建文件夹">' +
 			'    <span class="codicon codicon-new-folder"></span></button>' +
 			'</div>' +
@@ -622,6 +878,8 @@
 			var act = btn.dataset.act;
 			if (act === "up") setRoot(parentOf(state.root));
 			if (act === "refresh") reload();
+			if (act === "openfolder") showPicker("dir");
+			if (act === "openfile") showPicker("file");
 			if (act === "newdir") {
 				var name = prompt("新文件夹名称", "新建文件夹");
 				if (!name) return;
@@ -658,6 +916,7 @@
 			var saved = load(LS_ROOT);
 			state.root = saved || data.home || "/";
 			state.cwd = data.cwd || "";
+			state.home = data.home || "";
 			setRoot(state.root);
 		}).catch(function (e) {
 			state.root = "/";
@@ -669,6 +928,7 @@
 	}
 
 	interceptPickers();
+	interceptOpenFolder();
 
 	/* 资源管理器视图不是页面一打开就存在的（首次需要被激活才会创建容器）。
 	   这里主动点一下活动栏最上面的 Explorer 图标：只在前 15 秒内、且容器还没出现时点，
@@ -705,6 +965,8 @@
 		mount: mount,
 		reload: function () { reload(); },
 		setRoot: function (p) { setRoot(p); },
+		showPicker: function (kind, start) { return showPicker(kind, start); },
+		closePicker: function () { closePicker(); },
 		getState: function () { return state; },
 	};
 })();
