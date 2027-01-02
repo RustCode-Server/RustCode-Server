@@ -18,27 +18,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: v0.10
+          ref: main
           fetch-depth: 1
 
-      - name: 报身份
+      - name: 查 release
+        if: always()
         run: |
-          echo "token perms test"
-          gh api repos/${{ github.repository }} --jq '.permissions'
-          gh release view v0.10 --json name,tagName,assets --jq '{name:.name,tag:.tagName,n:(.assets|length),names:[.assets[].name]}'
+          echo "# token" >> log.txt
+          gh api repos/${{ github.repository }} --jq '.permissions' >> log.txt 2>&1 || echo "api fail" >> log.txt
+          echo "# release v0.10" >> log.txt
+          gh api repos/${{ github.repository }}/releases/tags/v0.10 >> log.txt 2>&1 || echo "release 404" >> log.txt
+          head -c 600 log.txt
 
       - name: 上传探测
+        if: always()
         run: |
-          echo "probe $(date -u)" > probe.txt
-          gh release upload v0.10 probe.txt --clobber && echo UPLOAD_OK || echo UPLOAD_FAIL
-          gh release view v0.10 --json assets --jq '[.assets[].name]'
+          echo "probe" > probe.txt
+          echo "# upload" >> log.txt
+          gh release upload v0.10 probe.txt --clobber >> log.txt 2>&1 && echo "UPLOAD_OK" >> log.txt || echo "UPLOAD_FAIL" >> log.txt
+          echo "# assets after" >> log.txt
+          gh api repos/${{ github.repository }}/releases/tags/v0.10 --jq '[.assets[].name]' >> log.txt 2>&1 || true
+          tail -c 800 log.txt
 
-      - name: 写分支探测
+      - name: 写分支
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          echo "branch probe ok" > probe.txt
+          cp log.txt probe-log.txt
           git checkout -B diag-v010
-          git add -f probe.txt
-          git commit -m "probe" || true
+          git add -f probe-log.txt probe.txt
+          git commit -m "probe log" || true
           git push -f origin HEAD:diag && echo PUSH_OK || echo PUSH_FAIL
