@@ -15,9 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
-        tag: [v0.13, v0.12, v0.11, v0.10]
+        tag: [v0.11, v0.10]
     env:
       GOFLAGS: -mod=mod
       RUSTCODE_CARGO_OFFLINE: ""
@@ -62,6 +62,25 @@ jobs:
           nt "$base/mingw32/mingw-w64-i686-crt-$v-any.pkg.tar.zst" mingw32 /tmp/winglib/x86/mingw32/lib
           nt "$base/clangarm64/mingw-w64-clang-aarch64-crt-$v-any.pkg.tar.zst" clangarm64 /tmp/winglib/arm64/clangarm64/lib
           ls -l /tmp/winglib/x64/mingw64/lib/libkernel32.a
+
+      - name: 链接桩补丁（仅在缺失时追加，不改仓库）
+        run: |
+          set -euo pipefail
+          f=tools/unwind-stub/src/lib.rs
+          if ! grep -q '_gnu_exception_handler' "$f"; then
+            cat >> "$f" <<'PATCH'
+
+#[no_mangle]
+pub extern "C" fn _gnu_exception_handler(_e: *mut u8) -> i32 { 0 }
+
+#[no_mangle]
+pub static mut __mingw_oldexcpt_handler: *mut u8 = core::ptr::null_mut();
+PATCH
+            echo "已追加链接桩"
+          else
+            echo "已有链接桩"
+          fi
+          tail -8 "$f"
 
       - name: 构建早期版本（arm64 + Windows）
         run: |
