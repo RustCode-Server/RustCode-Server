@@ -78,16 +78,16 @@ func LoadConfig(path string) (Config, error) {
 	cfg := defaultConfig()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return cfg, fmt.Errorf("无法读取配置文件 %s: %w", path, err)
+		return cfg, fmt.Errorf("cannot read config file %s: %w", path, err)
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return cfg, fmt.Errorf("配置文件 %s 不是合法 JSON: %w", path, err)
+		return cfg, fmt.Errorf("config file %s is not valid JSON: %w", path, err)
 	}
 	if cfg.Go.Port <= 0 || cfg.Go.Port > 65535 {
-		return cfg, fmt.Errorf("配置项 go.port 非法: %d", cfg.Go.Port)
+		return cfg, fmt.Errorf("invalid go.port: %d", cfg.Go.Port)
 	}
 	if cfg.Rust.Port <= 0 || cfg.Rust.Port > 65535 {
-		return cfg, fmt.Errorf("配置项 rust.port 非法: %d", cfg.Rust.Port)
+		return cfg, fmt.Errorf("invalid rust.port: %d", cfg.Rust.Port)
 	}
 	if cfg.Terminal.BufferSize <= 0 {
 		cfg.Terminal.BufferSize = 32768

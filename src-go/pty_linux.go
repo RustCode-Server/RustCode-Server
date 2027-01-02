@@ -45,23 +45,23 @@ func ioctlPtr(fd uintptr, req uintptr, arg unsafe.Pointer) error {
 func OpenPTY() (*PTY, error) {
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return nil, fmt.Errorf("打开 /dev/ptmx 失败: %w", err)
+		return nil, fmt.Errorf("failed to open /dev/ptmx: %w", err)
 	}
 	var unlock int32
 	if err := ioctlPtr(master.Fd(), ioctlTIOCSPTLCK, unsafe.Pointer(&unlock)); err != nil {
 		master.Close()
-		return nil, fmt.Errorf("解锁 pty 失败: %w", err)
+		return nil, fmt.Errorf("failed to unlock pty: %w", err)
 	}
 	var ptyno uint32
 	if err := ioctlPtr(master.Fd(), ioctlTIOCGPTN, unsafe.Pointer(&ptyno)); err != nil {
 		master.Close()
-		return nil, fmt.Errorf("获取 pty 编号失败: %w", err)
+		return nil, fmt.Errorf("failed to get pty number: %w", err)
 	}
 	name := fmt.Sprintf("/dev/pts/%d", ptyno)
 	slave, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
 		master.Close()
-		return nil, fmt.Errorf("打开 %s 失败: %w", name, err)
+		return nil, fmt.Errorf("failed to open %s: %w", name, err)
 	}
 	return &PTY{Master: master, Slave: slave, Name: name}, nil
 }
