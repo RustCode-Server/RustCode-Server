@@ -208,7 +208,7 @@ func (c *Conn) ReadMessage() (byte, []byte, error) {
 				return msgOp, buf, nil
 			}
 		default:
-			return nil, nil, fmt.Errorf("unsupported opcode 0x%X", opcode)
+			return 0, nil, fmt.Errorf("unsupported opcode 0x%X", opcode)
 		}
 	}
 }
@@ -267,7 +267,7 @@ func (c *Conn) Close() error {
 	if c == nil || c.conn == nil {
 		return nil
 	}
-	_ = c.writeFrame(opClose, []byte{0x03, 0x08})
+	_ = c.writeFrame(opClose, []byte{0x03, 0xE8})
 	c.dead = true
 	return c.conn.Close()
 }
