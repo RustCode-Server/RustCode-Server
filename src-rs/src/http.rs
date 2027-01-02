@@ -49,7 +49,7 @@ impl Request {
         let raw = self.header("cookie")?;
         for part in raw.split(';') {
             let part = part.trim();
-            if let Some(rest) = part.strip_prefix(&format!("{}=", name)) {
+            if let Some(rest) = part.strip_prefix(&format!("{}={}", name)) {
                 return Some(rest.to_string());
             }
         }
@@ -68,14 +68,14 @@ pub fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
             break i + 4;
         }
         if buf.len() > 64 * 1024 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "request headers too large"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "请求头过大"));
         }
         match stream.read(&mut chunk) {
             Ok(0) => {
                 if buf.is_empty() {
                     return Ok(None);
                 }
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated request"));
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "请求被截断"));
             }
             Ok(n) => buf.extend_from_slice(&chunk[..n]),
             Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,

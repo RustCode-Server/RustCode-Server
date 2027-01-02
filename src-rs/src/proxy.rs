@@ -47,7 +47,7 @@ pub fn bridge(mut browser: TcpStream, client_key: &str, go_addr: &str, log: Arc<
     if !status.starts_with("HTTP/1.1 101") {
         return Err(std::io::Error::new(
             std::io::ErrorKind::ConnectionRefused,
-            format!("Go pty service handshake failed: {}", status.trim()),
+            format!("Go pty 服务握手失败: {}", status.trim()),
         ));
     }
     loop {
@@ -81,7 +81,7 @@ fn forward_browser_to_go(mut browser: impl Read, mut go: TcpStream, log: Arc<Log
         match ws::next_message(&mut browser) {
             Ok(ws::Msg::Text(data)) | Ok(ws::Msg::Binary(data)) => {
                 if let Err(e) = ws::write_frame(&mut go, ws::OP_TEXT, &data, true) {
-                    log.log(&format!("browser -> Go forwarding failed: {}", e));
+                    log.log(&format!("转发浏览器 -> Go 失败: {}", e));
                     break;
                 }
             }
@@ -95,7 +95,7 @@ fn forward_browser_to_go(mut browser: impl Read, mut go: TcpStream, log: Arc<Log
             }
             Err(e) => {
                 if e.kind() != std::io::ErrorKind::UnexpectedEof {
-                    log.log(&format!("browser message read ended: {}", e));
+                    log.log(&format!("读取浏览器消息结束: {}", e));
                 }
                 break;
             }
@@ -109,7 +109,7 @@ fn forward_go_to_browser(mut go: impl Read, mut browser: TcpStream, log: Arc<Log
         match ws::next_message(&mut go) {
             Ok(ws::Msg::Text(data)) | Ok(ws::Msg::Binary(data)) => {
                 if let Err(e) = ws::write_frame(&mut browser, ws::OP_TEXT, &data, false) {
-                    log.log(&format!("Go -> browser forwarding failed: {}", e));
+                    log.log(&format!("转发 Go -> 浏览器失败: {}", e));
                     break;
                 }
             }
@@ -123,7 +123,7 @@ fn forward_go_to_browser(mut go: impl Read, mut browser: TcpStream, log: Arc<Log
             }
             Err(e) => {
                 if e.kind() != std::io::ErrorKind::UnexpectedEof {
-                    log.log(&format!("Go message read ended: {}", e));
+                    log.log(&format!("读取 Go 消息结束: {}", e));
                 }
                 break;
             }
