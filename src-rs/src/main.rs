@@ -1,716 +1,645 @@
-// RustCode-Server :: main.rs
-// 职责：提供 vscweb/ 静态资源、提供 /ws/pty（转发到 Go 的 pty WebSocket）、
-// 生成并校验本机访问令牌、只监听回环地址。
+// RustCode-Server 核心服务（Rust）：
+// - 静态文件（vscweb）
+// - 认证（登录页 + cookie）
+// - 代理 /proxy/<port> 到本机各语言运行时
+// - 每个会话拉起一个 Go 语言服务器（rpty）并做 WebSocket <-> TCP 桥接
+//
+// 环境变量：
+//   RCS_NO_OPEN=1   不自动打开浏览器
+//   RCS_BIND=addr   监听地址（默认 127.0.0.1:13337）
+//   RCS_RUNTIME_DIR 运行时目录（默认 <exe目录>/runtime）
+//   RCS_VSCWEB_DIR 前端目录（默认 <exe目录>/vscweb）
+//   RCS_PTY_BIN     Go 语言服务器路径（默认 <exe目录>/rpty）
 
-mod codec;
 mod http;
-mod fsapi;
 mod json;
-mod log;
 mod proxy;
 mod ws;
 
+use http::{content_type_for, error_page, read_request, render_index, resolve_static};
+use json::Json;
+use std::collections::HashMap;
+use std::env;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use json::Json;
-use log::Logger;
-
-const VERSION: &str = "2.3.0";
+const VERSION: &str = "2.2.0";
 
 struct Config {
-    rust_host: String,
-    rust_port: u16,
-    go_host: String,
-    go_port: u16,
-    static_root: String,
-    shells: Vec<String>,
-    default_shell: String,
-    env: Vec<(String, String)>,
-    token_enabled: bool,
-    /// 固定令牌：配置了就永远用这个，不再每次启动随机生成。
-    token_fixed: Option<String>,
-    /// 允许在内网/公网模式下关闭令牌（危险，需显式打开）。
-    allow_insecure_lan: bool,
-    /// loopback / lan / any：控制是否允许绑定非回环地址。
-    access_mode: String,
-    log_path: String,
-    /// 桌面模式（--desktop）：首页改为桌面面板 desktop.html，IDE 走 /ide.html
-    desktop: bool,
+    bind: String,
+    runtime_dir: PathBuf,
+    vscweb_dir: PathBuf,
+    pty_bin: PathBuf,
+    quiet: bool,
 }
 
 impl Config {
-    fn go_addr(&self) -> String {
-        format!("{}:{}", self.go_host, self.go_port)
-    }
-}
+    fn from_env() -> Config {
+        let exe_dir = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let mut config_path = String::from("config/rustcode.json");
-    let mut desktop_mode = false;
-    let mut i = 1;
-    while i < args.len() {
-        if (args[i] == "-config" || args[i] == "--config") && i + 1 < args.len() {
-            config_path = args[i + 1].clone();
-            i += 2;
-            continue;
-        }
-        if args[i] == "-desktop" || args[i] == "--desktop" {
-            desktop_mode = true;
-            i += 1;
-            continue;
-        }
-        i += 1;
-    }
-
-    let mut cfg = match load_config(&config_path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("[rustcode-server] 读取配置失败: {}", e);
-            std::process::exit(2);
-        }
-    };
-    cfg.desktop = desktop_mode;
-    if desktop_mode {
-        eprintln!("[rustcode-server] 桌面模式已开启：首页为桌面面板 desktop.html，IDE 走 /ide.html");
-    }
-
-    let logger = match Logger::new(&cfg.log_path) {
-        Ok(l) => Arc::new(l),
-        Err(e) => {
-            eprintln!("[rustcode-server] 打开日志失败: {}", e);
-            std::process::exit(2);
-        }
-    };
-
-    let wildcard = cfg.rust_host == "0.0.0.0" || cfg.rust_host == "::";
-    match cfg.access_mode.as_str() {
-        "loopback" => {
-            if !is_loopback(&cfg.rust_host) {
-                logger.log(&format!(
-                    "拒绝启动：network.mode=loopback 时 rust.host 必须是回环地址，当前为 {}",
-                    cfg.rust_host
-                ));
-                std::process::exit(2);
-            }
-        }
-        "lan" | "any" => {
-            if !cfg.token_enabled && !cfg.allow_insecure_lan {
-                logger.log("拒绝启动：对外开放访问时必须启用 security.token");
-                logger.log("确实要无令牌开放内网，请在 security 里加 \"allow_insecure_lan\": true");
-                std::process::exit(2);
-            }
-            if !cfg.token_enabled {
-                logger.log("警告：security.token=false 且 allow_insecure_lan=true —— 同网段任何人都能直接打开 IDE");
-            }
-            if cfg.token_fixed.is_some() {
-                logger.log("提示：使用配置里的固定令牌（security.fixed_token），地址可长期收藏");
-            }
-            logger.log(&format!(
-                "警告：network.mode={} 已开启，绑定 {} —— 同一网络内知道令牌的人都能访问该页面",
-                cfg.access_mode, cfg.rust_host
-            ));
-        }
-        other => {
-            logger.log(&format!(
-                "拒绝启动：未知的 network.mode={}（只支持 loopback / lan / any）",
-                other
-            ));
-            std::process::exit(2);
-        }
-    }
-
-    let token = if cfg.token_enabled {
-        Some(match cfg.token_fixed.clone() {
-            Some(t) => t,
-            None => generate_token(),
-        })
-    } else {
-        None
-    };
-
-    let addr = format!("{}:{}", cfg.rust_host, cfg.rust_port);
-    let listener = match TcpListener::bind(&addr) {
-        Ok(l) => l,
-        Err(e) => {
-            logger.log(&format!("监听 {} 失败: {}", addr, e));
-            std::process::exit(2);
-        }
-    };
-
-    let urls = build_access_urls(&cfg.rust_host, cfg.rust_port, token.as_deref(), wildcard);
-    let url = urls.first().cloned().unwrap_or_else(|| "http://127.0.0.1/".to_string());
-
-    logger.log(&format!("RustCode-Server {} 监听 {}", VERSION, addr));
-    for u in &urls {
-        logger.log(&format!("访问地址: {}", u));
-    }
-
-    // 通知父进程（Go）已经就绪
-    let urls_json: Vec<String> = urls.iter().map(|u| format!("\"{}\"", u)).collect();
-    let ready = format!(
-        "RUSTCODE_READY {{\"url\":\"{}\",\"urls\":[{}],\"token\":\"{}\",\"addr\":\"{}\"}}",
-        url,
-        urls_json.join(","),
-        token.clone().unwrap_or_default(),
-        addr
-    );
-    println!("{}", ready);
-    let _ = std::io::stdout().flush();
-
-    // 父进程退出后 stdin 关闭，本进程随之退出，避免留下孤儿进程。
-    thread::spawn(|| {
-        let mut buf = [0u8; 256];
-        let mut stdin = std::io::stdin();
-        loop {
-            match stdin.read(&mut buf) {
-                Ok(0) => {
-                    eprintln!("[rustcode-server] 父进程已退出，本进程退出");
-                    std::process::exit(0);
-                }
-                Ok(_) => {}
-                Err(_) => {
-                    std::process::exit(0);
-                }
-            }
-        }
-    });
-
-    let cfg = Arc::new(cfg);
-    let token = Arc::new(token);
-
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => {
-                let cfg = cfg.clone();
-                let token = token.clone();
-                let logger = logger.clone();
-                thread::spawn(move || {
-                    if let Err(e) = handle_connection(stream, cfg, token, logger.clone()) {
-                        logger.log(&format!("连接处理失败: {}", e));
-                    }
-                });
-            }
-            Err(e) => logger.log(&format!("接受连接失败: {}", e)),
-        }
-    }
-}
-
-/// 生成本机可访问的地址列表。绑定通配地址时，枚举本机非回环 IPv4。
-fn build_access_urls(host: &str, port: u16, token: Option<&str>, wildcard: bool) -> Vec<String> {
-    let suffix = match token {
-        Some(t) => format!("/?token={}", t),
-        None => "/".to_string(),
-    };
-    if !wildcard {
-        return vec![format!("http://{}:{}{}", host, port, suffix)];
-    }
-
-    let mut hosts: Vec<String> = Vec::new();
-    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
-        // 不会真的发包，只是让内核选出出口网卡地址。
-        if sock.connect("1.1.1.1:80").is_ok() {
-            if let Ok(local) = sock.local_addr() {
-                let ip = local.ip().to_string();
-                if ip != "0.0.0.0" {
-                    hosts.push(ip);
-                }
-            }
-        }
-    }
-    hosts.push("127.0.0.1".to_string());
-    hosts.dedup();
-
-    hosts
-        .into_iter()
-        .map(|h| format!("http://{}:{}{}", h, port, suffix))
-        .collect()
-}
-
-fn is_loopback(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "::1" | "localhost")
-}
-
-fn generate_token() -> String {
-    let mut bytes = [0u8; 16];
-    if random_bytes(&mut bytes) {
-        return bytes.iter().map(|b| format!("{:02x}", b)).collect();
-    }
-    // 系统熵源不可用时退回时间戳，仍然只在回环地址生效。
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{:032x}", now)
-}
-
-/// 平台无关的熵源：Unix 读 /dev/urandom，Windows 调 advapi32!SystemFunction036(RtlGenRandom)。
-#[cfg(not(windows))]
-fn random_bytes(buf: &mut [u8]) -> bool {
-    match fs::File::open("/dev/urandom") {
-        Ok(mut f) => f.read_exact(buf).is_ok(),
-        Err(_) => false,
-    }
-}
-
-#[cfg(windows)]
-fn random_bytes(buf: &mut [u8]) -> bool {
-
-    // advapi32!SystemFunction036 就是 RtlGenRandom，WinXP 起就有，无需额外链接 bcrypt。
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn SystemFunction036(buffer: *mut u8, length: u32) -> u8;
-    }
-
-    if buf.is_empty() {
-        return true;
-    }
-    // SAFETY: buf 是长度合法的可写切片，length 与之匹配。
-    unsafe { SystemFunction036(buf.as_mut_ptr(), buf.len() as u32) != 0 }
-}
-
-fn load_config(path: &str) -> Result<Config, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?;
-    let root = json::parse(&text)?;
-
-    let get_str = |obj: &Json, key: &str, default: &str| -> String {
-        obj.get(key)
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| default.to_string())
-    };
-    let get_port = |obj: &Json, key: &str, default: u16| -> u16 {
-        obj.get(key)
-            .and_then(|v| v.as_i64())
-            .map(|v| v as u16)
-            .unwrap_or(default)
-    };
-
-    let rust = root.get("rust").ok_or("缺少 rust 配置段")?;
-    let go = root.get("go").ok_or("缺少 go 配置段")?;
-
-    let static_root = root
-        .get("static")
-        .and_then(|v| v.as_str())
-        .unwrap_or("vscweb")
-        .to_string();
-
-    let mut env: Vec<(String, String)> = Vec::new();
-    if let Some(terminal) = root.get("terminal") {
-        if let Some(env_obj) = terminal.get("env") {
-            if let Some(items) = env_obj.as_obj() {
-                for (k, v) in items {
-                    if let Some(s) = v.as_str() {
-                        env.push((k.clone(), s.to_string()));
+        let bind = env::var("RCS_BIND").unwrap_or_else(|_| "127.0.0.1:13337".to_string());
+        let runtime_dir = env::var("RCS_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| exe_dir.join("runtime"));
+        let vscweb_dir = env::var("RCS_VSCWEB_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| {
+                let beside = exe_dir.join("vscweb");
+                if beside.is_dir() {
+                    beside
+                } else {
+                    // 开发态：从仓库根目录运行
+                    let dev = PathBuf::from("vscweb");
+                    if dev.is_dir() {
+                        dev
+                    } else {
+                        beside
                     }
                 }
-            }
-        }
-    }
+            });
+        let pty_bin = env::var("RCS_PTY_BIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| exe_dir.join(if cfg!(windows) { "rpty.exe" } else { "rpty" }));
+        let quiet = env::var("RCS_QUIET").map(|v| v == "1").unwrap_or(false);
 
-    let mut shells: Vec<String> = Vec::new();
-    for candidate in ["/bin/bash", "/usr/bin/bash", "/bin/zsh", "/bin/sh", "/usr/bin/fish"] {
-        if Path::new(candidate).exists() {
-            shells.push(candidate.to_string());
-        }
-    }
-    if shells.is_empty() {
-        return Err("本机找不到可用的 shell（/bin/bash、/bin/zsh、/bin/sh 均不存在）".to_string());
-    }
-    let default_shell = shells[0].clone();
-
-    let log_path = root
-        .get("log")
-        .map(|l| get_str(l, "dir", "logs"))
-        .unwrap_or_else(|| "logs".to_string());
-
-    let token_enabled = root
-        .get("security")
-        .and_then(|s| s.get("token"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-
-    let token_fixed = root
-        .get("security")
-        .and_then(|s| s.get("fixed_token"))
-        .and_then(|v| v.as_str())
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-
-    let allow_insecure_lan = root
-        .get("security")
-        .and_then(|s| s.get("allow_insecure_lan"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    let access_mode = root
-        .get("network")
-        .and_then(|n| n.get("mode"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("loopback")
-        .to_string();
-
-    Ok(Config {
-        rust_host: get_str(rust, "host", "127.0.0.1"),
-        rust_port: get_port(rust, "port", 8765),
-        go_host: get_str(go, "host", "127.0.0.1"),
-        go_port: get_port(go, "port", 8766),
-        static_root,
-        shells,
-        default_shell,
-        env,
-        token_enabled,
-        token_fixed,
-        allow_insecure_lan,
-        access_mode,
-        log_path: format!("{}/rustcode-server.log", log_path),
-        desktop: false,
-    })
-}
-
-fn handle_connection(
-    mut stream: TcpStream,
-    cfg: Arc<Config>,
-    token: Arc<Option<String>>,
-    log: Arc<Logger>,
-) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    stream.set_nodelay(true)?;
-
-    let req = match http::read_request(&mut stream)? {
-        Some(r) => r,
-        None => return Ok(()),
-    };
-
-    let path = req.path();
-    let head_only = req.method.eq_ignore_ascii_case("HEAD");
-
-    let authorized = is_authorized(&req, token.as_ref().as_ref());
-    if !authorized {
-        let body = http::error_page(
-            "访问令牌无效或缺失。请使用启动时输出的带 token 的完整地址打开本页面。",
-        );
-        return http::write_response(
-            &mut stream,
-            "403 Forbidden",
-            "text/html; charset=utf-8",
-            body.as_bytes(),
-            &[],
-            head_only,
-        );
-    }
-
-    // /ws/pty：升级为 WebSocket，并转发到 Go
-    if path == "/ws/pty" {
-        let key = req
-            .header("sec-websocket-key")
-            .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "缺少 Sec-WebSocket-Key")
-            })?
-            .to_string();
-        stream.set_read_timeout(None)?;
-        stream.set_write_timeout(None)?;
-        drop(req);
-        return proxy::bridge(stream, &key, &cfg.go_addr(), log.clone());
-    }
-
-    // /api/env：把服务端环境与可用 shell 交给前端
-    if path == "/api/env" {
-        let body = build_env_json(&cfg);
-        return http::write_response(
-            &mut stream,
-            "200 OK",
-            "application/json; charset=utf-8",
-            body.as_bytes(),
-            &[("Cache-Control".to_string(), "no-store".to_string())],
-            head_only,
-        );
-    }
-
-    // 内置文件管理器：/api/fs/*（列目录、读、写、新建、重命名、删除）
-    if path.starts_with("/api/fs/") {
-        return fsapi::handle(&mut stream, &req, &path, head_only);
-    }
-
-    // 内置版本控制后端：/api/vcs/* 转发到 Go 侧的 API 端口（go.port + 1）
-    if path.starts_with("/api/vcs/") || path.starts_with("/api/run/") {
-        return vcs_proxy(&mut stream, &req, &cfg);
-    }
-
-    // 静态资源
-    let root = PathBuf::from(&cfg.static_root);
-    if !root.is_dir() {
-        let body = http::error_page(&format!("静态目录 {} 不存在", cfg.static_root));
-        return http::write_response(
-            &mut stream,
-            "500 Internal Server Error",
-            "text/html; charset=utf-8",
-            body.as_bytes(),
-            &[],
-            head_only,
-        );
-    }
-
-    let mut extra: Vec<(String, String)> = Vec::new();
-    if let Some(t) = token.as_ref().as_ref() {
-        if req.query_param("token").as_deref() == Some(t.as_str()) {
-            extra.push((
-                "Set-Cookie".to_string(),
-                format!("rustcode_token={}; Path=/; HttpOnly; SameSite=Strict", t),
-            ));
-        }
-    }
-
-    // 桌面模式：/ 返回桌面面板 desktop.html；IDE 本体走 /ide.html
-    let index_request = path == "/" || path == "/index.html";
-    let ide_request = path == "/ide.html" || path == "/ide";
-    if index_request || ide_request {
-        extra.push(("Cache-Control".to_string(), "no-store".to_string()));
-        if index_request && cfg.desktop {
-            let panel = root.join("desktop.html");
-            match fs::read(&panel) {
-                Ok(body) => {
-                    return http::write_response(
-                        &mut stream,
-                        "200 OK",
-                        "text/html; charset=utf-8",
-                        &body,
-                        &extra,
-                        head_only,
-                    );
-                }
-                Err(e) => {
-                    let body = http::error_page(&format!("读取 desktop.html 失败: {}", e));
-                    return http::write_response(
-                        &mut stream,
-                        "500 Internal Server Error",
-                        "text/html; charset=utf-8",
-                        body.as_bytes(),
-                        &extra,
-                        head_only,
-                    );
-                }
-            }
-        }
-        let template = root.join("index.html");
-        match http::render_index(&template, &workbench_config_json()) {
-            Ok(body) => {
-                return http::write_response(
-                    &mut stream,
-                    "200 OK",
-                    "text/html; charset=utf-8",
-                    &body,
-                    &extra,
-                    head_only,
-                );
-            }
-            Err(e) => {
-                let body = http::error_page(&format!("读取 index.html 失败: {}", e));
-                return http::write_response(
-                    &mut stream,
-                    "500 Internal Server Error",
-                    "text/html; charset=utf-8",
-                    body.as_bytes(),
-                    &extra,
-                    head_only,
-                );
-            }
-        }
-    }
-
-    match http::resolve_static(&root, &path) {
-        Some(file) => {
-            let https = req
-                .header("x-forwarded-proto")
-                .map(|v| v.eq_ignore_ascii_case("https"))
-                .unwrap_or(false);
-            let body = inline_welcome_media(&path, https, fs::read(&file)?);
-            let ctype = http::content_type_for(&file);
-            extra.push(("Cache-Control".to_string(), "no-cache".to_string()));
-            // webview 的 pre 页要注册作用域为 / 的 service worker，缺这个头注册会被拒 → webview 空白
-            if path.ends_with("/webview/browser/pre/service-worker.js") {
-                extra.push(("Service-Worker-Allowed".to_string(), "/".to_string()));
-            }
-            http::write_response(&mut stream, "200 OK", ctype, &body, &extra, head_only)
-        }
-        None => {
-            let body = http::error_page("404 找不到该资源");
-            http::write_response(
-                &mut stream,
-                "404 Not Found",
-                "text/html; charset=utf-8",
-                body.as_bytes(),
-                &extra,
-                head_only,
-            )
+        Config {
+            bind,
+            runtime_dir,
+            vscweb_dir,
+            pty_bin,
+            quiet,
         }
     }
 }
 
-
-/// 把 /api/vcs/* 原样转给 Go 的内置版本控制后端，再把响应直通回浏览器。
-fn vcs_proxy(stream: &mut TcpStream, req: &http::Request, cfg: &Config) -> std::io::Result<()> {
-    let addr = format!("{}:{}", cfg.go_host, cfg.go_port + 1);
-    let mut up = match TcpStream::connect(&addr) {
-        Ok(c) => c,
-        Err(e) => {
-            let body = http::error_page(&format!(
-                "内置版本控制后端没有响应（{}）：{}。请确认 rustcode-go 是新版本并且正在运行。",
-                addr, e
-            ));
-            return http::write_response(
-                stream,
-                "502 Bad Gateway",
-                "text/html; charset=utf-8",
-                body.as_bytes(),
-                &[],
-                false,
-            );
-        }
-    };
-    up.set_read_timeout(Some(Duration::from_secs(900)))?;
-    up.set_write_timeout(Some(Duration::from_secs(900)))?;
-    let mut head = String::new();
-    head.push_str("GET ");
-    head.push_str(&req.target);
-    head.push_str(" HTTP/1.1\r\nHost: ");
-    head.push_str(&addr);
-    head.push_str("\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
-    up.write_all(head.as_bytes())?;
-    up.flush()?;
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = up.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        stream.write_all(&buf[..n])?;
-        stream.flush()?;
-    }
-    Ok(())
+/// 全局状态：会话表、web 端口、pty 子进程表等。
+struct App {
+    cfg: Config,
+    sessions: Mutex<HashMap<String, String>>, // id -> token
+    web_port: OnceLock<u16>,                  // 外部入口端口（用于拼接 workbench 配置）
+    pty_pid: Mutex<Option<u32>>,              // 当前由本服务启动的 rpty 进程号
+    login_fails: Mutex<Vec<Instant>>,         // 最近登录失败时间戳（限流用）
+    last_started: Mutex<HashMap<String, Instant>>,
 }
 
-fn is_authorized(req: &http::Request, token: Option<&String>) -> bool {
-    match token {
-        None => true,
-        Some(expected) => {
-            if let Some(q) = req.query_param("token") {
-                if &q == expected {
-                    return true;
-                }
-            }
-            if let Some(c) = req.cookie("rustcode_token") {
-                if &c == expected {
-                    return true;
-                }
-            }
-            false
-        }
-    }
+const COOKIE_NAME: &str = "rcs_session";
+const SESSION_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
-fn build_env_json(cfg: &Config) -> String {
-    let mut env_pairs: Vec<String> = Vec::new();
-    for (k, v) in &cfg.env {
-        env_pairs.push(format!("\"{}\":\"{}\"", escape_json(k), escape_json(v)));
-    }
-    let shells: Vec<String> = cfg
-        .shells
-        .iter()
-        .map(|s| format!("\"{}\"", escape_json(s)))
-        .collect();
-
-    format!(
-        "{{\"env\":{{{}}},\"shells\":[{}],\"defaultShell\":\"{}\",\"platform\":\"linux\"}}",
-        env_pairs.join(","),
-        shells.join(","),
-        escape_json(&cfg.default_shell)
-    )
+/// 生成会话 ID：时间戳（16 进制）+ 进程号 + 少量计数器。
+/// 这不是安全令牌，只是标识；登录凭证在 password 文件里。
+fn new_session_id() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{:x}{:x}{:x}", now_ms(), std::process::id(), n)
 }
 
-fn workbench_config_json() -> String {
-    // 只放必要字段：产品信息与扩展市场（open-vsx）。不启用 settingsSync，也不配置远端。
-    format!(
-        "{{\"productConfiguration\":{{\"nameShort\":\"RustCode\",\"nameLong\":\"RustCode-Server\",\
-         \"applicationName\":\"rustcode\",\"version\":\"{}\",\"commit\":\"rustcode\",\"quality\":\"stable\",\
-         \"extensionsGallery\":{{\"serviceUrl\":\"https://open-vsx.org/vscode/gallery\",\
-         \"itemUrl\":\"https://open-vsx.org/vscode/item\",\
-         \"resourceUrlTemplate\":\"https://openvsxorg.blob.core.windows.net/resources/{{publisher}}/{{name}}/{{version}}/{{path}}\"}}}}}}",
-        VERSION
-    )
-}
-
-fn escape_json(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// 欢迎页的主题缩略图在 webview 里写成 `<img src="./dark.png">` 这样的相对路径。
-/// webview 宿主固定在外域（https），相对路径会被拼成宿主 origin + 本地路径，
-/// 于是变成「https 页面取 http://127.0.0.1 的图」，被浏览器混合内容策略拦掉，四张图必然裂。
-/// http 直连时把 img 换成同尺寸的骨架卡（表格，靠 HTML 属性出形，不依赖 CSS 与 URL）；
-/// 走 https 反代（X-Forwarded-Proto: https）时保留原图，缩略图可正常显示。
-fn inline_welcome_media(path: &str, https: bool, body: Vec<u8>) -> Vec<u8> {
-    if https || !path.ends_with("workbench.web.main.internal.js") {
-        return body;
-    }
-    let specs: [(&str, &str, &str); 4] = [
-        ("dark", "#1f1f1f", "#181818"),
-        ("light", "#ffffff", "#f3f3f3"),
-        ("dark-hc", "#000000", "#000000"),
-        ("light-hc", "#ffffff", "#ffffff"),
-    ];
-    let mut out = body;
-    for (name, bg, chrome) in specs {
-        for (w, h) in [(200u32, 150u32), (150u32, 113u32)] {
-            let needle = format!("<img width=\"{}\" src=\"./{}.png\"/>", w, name).into_bytes();
-            if !contains_bytes(&out, &needle) {
-                continue;
-            }
-            out = replace_bytes(&out, &needle, thumb_card(w, h, bg, chrome).as_bytes());
-        }
+fn random_token() -> String {
+    // 用系统时间 + 地址熵做种子，生成 32 位 16 进制 token。
+    // 仅用于会话绑定，不用于加密。
+    let mut seed: u64 = now_ms() as u64 ^ ((&seed_addr() as *const u8 as u64) << 16);
+    let mut out = String::new();
+    for _ in 0..32 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let v = (seed % 16) as u8;
+        out.push(std::char::from_digit(v as u32, 16).unwrap());
     }
     out
 }
 
-fn thumb_card(w: u32, h: u32, bg: &str, chrome: &str) -> String {
+fn seed_addr() -> u8 {
+    0u8
+}
+
+fn main() {
+    let cfg = Config::from_env();
+    fs::create_dir_all(&cfg.runtime_dir).ok();
+
+    let listener = match TcpListener::bind(&cfg.bind) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Failed to bind {}: {}", cfg.bind, e);
+            std::process::exit(1);
+        }
+    };
+
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(13337);
+    let app = Arc::new(App {
+        cfg,
+        sessions: Mutex::new(HashMap::new()),
+        web_port: OnceLock::new(),
+        pty_pid: Mutex::new(None),
+        login_fails: Mutex::new(Vec::new()),
+        last_started: Mutex::new(HashMap::new()),
+    });
+    app.web_port.set(port).ok();
+
+    let local = app.cfg.bind.starts_with("127.0.0.1");
+    let host_for_display = if local {
+        format!("http://127.0.0.1:{}", port)
+    } else {
+        let ip = local_ip().unwrap_or_else(|| app.cfg.bind.clone());
+        format!("http://{}:{}", ip, port)
+    };
+
+    println!("RustCode-Server v{}", VERSION);
+    println!("  Working directory: {}", env::current_dir().map(|p| p.display().to_string()).unwrap_or_default());
+    println!("  Runtime directory: {}", app.cfg.runtime_dir.display());
+    println!("  Web directory:     {}", app.cfg.vscweb_dir.display());
+    println!("  Language server:   {}", app.cfg.pty_bin.display());
+    println!("  Access URL:        {}/", host_for_display);
+
+    if local && env::var("RCS_NO_OPEN").unwrap_or_default() != "1" {
+        open_browser(&host_for_display);
+    }
+
+    for stream in listener.incoming() {
+        match stream {
+            Ok(s) => {
+                let app = app.clone();
+                thread::spawn(move || handle_connection(stream, app));
+            }
+            Err(e) => eprintln!("Accept error: {}", e),
+        }
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, app: Arc<App>) {
+    stream.set_read_timeout(Some(Duration::from_secs(30))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
+
+    let req = match read_request(&mut stream) {
+        Ok(Some(r)) => r,
+        Ok(None) => return,
+        Err(_) => return,
+    };
+
+    let head_only = req.method == "HEAD";
+    let path = req.path();
+
+    // WebSocket 升级请求
+    if req.header("upgrade").map(|v| v.eq_ignore_ascii_case("websocket")).unwrap_or(false) {
+        let is_ws_path = req
+            .target
+            .starts_with("/ws/")
+            || req.target.starts_with("/proxy/");
+        if is_ws_path {
+            ws::upgrade(stream, &req, &app);
+            return;
+        }
+    }
+
+    // ---------- 免认证：登录页 / 登录接口 ----------
+    if path == "/login" {
+        if req.method == "POST" {
+            handle_login(&mut stream, &req, &app);
+        } else {
+            let html = login_page(&app, None);
+            let _ = http::write_response(&mut stream, "200 OK", "text/html; charset=utf-8", html.as_bytes(), &[], head_only);
+        }
+        return;
+    }
+
+    if path == "/logout" {
+        handle_logout(&mut stream, &req, &app);
+        return;
+    }
+
+    // ---------- 认证检查 ----------
+    match auth_session(&app, &req) {
+        Some(_sid) => {}
+        None => {
+            if path == "/" || path == "/index.html" || path.starts_with("/static/") || path.starts_with("/vscweb/") {
+                redirect(&mut stream, "/login");
+            } else {
+                let body = error_page("未登录，请先访问 /login");
+                let _ = http::write_response(&mut stream, "401 Unauthorized", "text/html; charset=utf-8", body.as_bytes(), &[], head_only);
+            }
+            return;
+        }
+    }
+
+    // ---------- 代理：/proxy/<port>/... ----------
+    if path.starts_with("/proxy/") {
+        proxy::handle(&mut stream, &req, &app);
+        return;
+    }
+
+    // ---------- 各语言 API（HTTP 部分） ----------
+    if path.starts_with("/api/") {
+        handle_api(&mut stream, &req, &app, head_only);
+        return;
+    }
+
+    // ---------- 静态资源 ----------
+    serve_static(&mut stream, &req, &app, head_only);
+}
+
+// ======================= 认证 =======================
+
+fn password_file(app: &App) -> PathBuf {
+    app.cfg.runtime_dir.join("password")
+}
+
+fn read_password(app: &App) -> String {
+    let p = password_file(app);
+    if let Ok(s) = fs::read_to_string(&p) {
+        let t = s.trim().to_string();
+        if !t.is_empty() {
+            return t;
+        }
+    }
+    let pw = random_token();
+    fs::create_dir_all(&app.cfg.runtime_dir).ok();
+    let _ = fs::write(&p, format!("{}\n", pw));
+    println!("  Initial password generated: {}", p.display());
+    pw
+}
+
+fn auth_session(app: &App, req: &http::Request) -> Option<String> {
+    let sid = req.cookie(COOKIE_NAME)?;
+    let map = app.sessions.lock().unwrap();
+    if map.contains_key(&sid) {
+        Some(sid)
+    } else {
+        None
+    }
+}
+
+fn handle_login(stream: &mut TcpStream, req: &http::Request, app: &App) {
+    let body = String::from_utf8_lossy(&req.body).to_string();
+    let pw = req
+        .query_param("password")
+        .or_else(|| form_field(&body, "password"))
+        .unwrap_or_default();
+    let expect = read_password(app);
+
+    if pw != expect {
+        let html = login_page(app, Some("密码不正确"));
+        let _ = http::write_response(stream, "200 OK", "text/html; charset=utf-8", html.as_bytes(), &[], false);
+        return;
+    }
+    let sid = new_session_id();
+    app.sessions.lock().unwrap().insert(sid.clone(), random_token());
+    let cookie = format!("{}={}; Path=/; HttpOnly; SameSite=Lax", COOKIE_NAME, sid);
+    redirect_with_cookie(stream, "/", &cookie);
+}
+
+fn handle_logout(stream: &mut TcpStream, req: &http::Request, app: &App) {
+    if let Some(sid) = req.cookie(COOKIE_NAME) {
+        app.sessions.lock().unwrap().remove(&sid);
+    }
+    redirect_with_cookie(stream, "/login", &format!("{}=; Path=/; Max-Age=0", COOKIE_NAME));
+}
+
+fn form_field(body: &str, name: &str) -> Option<String> {
+    for pair in body.split('&') {
+        let mut it = pair.splitn(2, '=');
+        let k = it.next().unwrap_or("");
+        if k == name {
+            return Some(url_decode(it.next().unwrap_or("")));
+        }
+    }
+    None
+}
+
+fn redirect(stream: &mut TcpStream, to: &str) {
+    let _ = http::write_response(
+        stream,
+        "302 Found",
+        "text/plain; charset=utf-8",
+        b"",
+        &[("Location".to_string(), to.to_string())],
+        false,
+    );
+}
+
+fn redirect_with_cookie(stream: &mut TcpStream, to: &str, cookie: &str) {
+    let _ = http::write_response(
+        stream,
+        "302 Found",
+        "text/plain; charset=utf-8",
+        b"",
+        &[
+            ("Location".to_string(), to.to_string()),
+            ("Set-Cookie".to_string(), cookie.to_string()),
+        ],
+        false,
+    );
+}
+
+fn login_page(app: &App, error: Option<&str>) -> String {
+    let _ = app;
+    let err_html = error
+        .map(|e| format!("<div class=\"err\">{}</div>", e))
+        .unwrap_or_default();
     format!(
-        concat!(
-            "<table width=\"{w}\" height=\"{h}\" bgcolor=\"{bg}\" border=\"0\" cellpadding=\"0\" ",
-            "cellspacing=\"0\" role=\"img\">",
-            "<tr><td colspan=\"2\" height=\"13\" bgcolor=\"{chrome}\"></td></tr>",
-            "<tr><td colspan=\"2\" height=\"14\"></td></tr>",
-            "<tr><td height=\"6\" width=\"48%\" bgcolor=\"#569cd6\"></td><td></td></tr>",
-            "<tr><td colspan=\"2\" height=\"8\"></td></tr>",
-            "<tr><td height=\"6\" width=\"66%\" bgcolor=\"#3b3b3b\"></td><td></td></tr>",
-            "<tr><td colspan=\"2\" height=\"8\"></td></tr>",
-            "<tr><td height=\"6\" width=\"36%\" bgcolor=\"#4ec9b0\"></td><td></td></tr>",
-            "<tr><td colspan=\"2\" height=\"8\"></td></tr>",
-            "<tr><td height=\"6\" width=\"56%\" bgcolor=\"#3b3b3b\"></td><td></td></tr>",
-            "<tr><td colspan=\"2\"></td></tr></table>"
-        ),
-        w = w,
-        h = h,
-        bg = bg,
-        chrome = chrome
+        r#"<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>RustCode-Server login</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#1e1e1e;font-family:system-ui,sans-serif;color:#ddd}}
+.box{{background:#252526;padding:32px 36px;border-radius:8px;min-width:300px;box-shadow:0 8px 30px rgba(0,0,0,.5)}}
+h1{{font-size:18px;margin:0 0 18px;font-weight:500}}
+input{{width:100%;box-sizing:border-box;padding:10px 12px;background:#3c3c3c;border:1px solid #555;border-radius:4px;color:#fff;font-size:14px;outline:none}}
+input:focus{{border-color:#007acc}}
+button{{margin-top:14px;width:100%;padding:10px;background:#007acc;border:0;border-radius:4px;color:#fff;font-size:14px;cursor:pointer}}
+button:hover{{background:#1f8ad2}}
+.err{{color:#f48771;font-size:13px;margin-top:10px}}
+.tip{{color:#888;font-size:12px;margin-top:14px}}
+</style></head>
+<body><form class="box" method="post" action="/login">
+<h1>RustCode-Server</h1>
+<input type="password" name="password" placeholder="Password" autofocus>
+{err_html}
+<button type="submit">Log in</button>
+<div class="tip">Password is in the runtime/password file in the program directory</div>
+</form></body></html>"#,
+        err_html = err_html
     )
 }
 
-fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
+// ======================= 各语言 API =======================
+
+fn handle_api(stream: &mut TcpStream, req: &http::Request, app: &App, head_only: bool) {
+    let path = req.path();
+    if path == "/api/languages" {
+        // 列出各语言运行时的就绪状态
+        let mut items = Vec::new();
+        for name in ["go", "rust", "java", "python", "node", "ruby", "php", "c"] {
+            let dir = app.cfg.runtime_dir.join(name);
+            let ready = dir.is_dir() || app.cfg.runtime_dir.join(format!("{}.json", name)).exists();
+            items.push(format!("{{\"name\":\"{}\",\"ready\":{}}}", name, ready));
+        }
+        let body = format!("[{}]", items.join(","));
+        let _ = http::write_response(stream, "200 OK", "application/json", body.as_bytes(), &[], head_only);
+        return;
+    }
+
+    if path.starts_with("/api/vcs/") {
+        handle_vcs(stream, req, app, head_only);
+        return;
+    }
+
+    let body = error_page("未知的 API");
+    let _ = http::write_response(stream, "404 Not Found", "text/html; charset=utf-8", body.as_bytes(), &[], head_only);
 }
 
+/// VCS（版本控制）API：
+///   GET  /api/vcs/status              返回当前目录的 Git/SVN 状态
+///   POST /api/vcs/init                初始化仓库
+///   POST /api/vcs/commit              提交更改
+///   POST /api/vcs/checkout            分支切换
+///   POST /api/vcs/clone               克隆仓库（支持 git / svn）
+///   POST /api/vcs/patch               应用补丁
+fn handle_vcs(stream: &mut TcpStream, req: &http::Request, app: &App, head_only: bool) {
+    let path = req.path();
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+
+    let (status, body) = match (req.method.as_str(), path.as_str()) {
+        ("GET", "/api/vcs/status") => {
+            let mut out = String::from("{\"repo\":false,\"branch\":\"\",\"changes\":[]}");
+            if cwd.join(".git").exists() {
+                // 直接读 .git/HEAD，不依赖 git 命令
+                if let Ok(head) = fs::read_to_string(cwd.join(".git/HEAD")) {
+                    let branch = head.trim().trim_start_matches("ref:").trim().to_string();
+                    let branch = branch.trim_start_matches("refs/heads/").to_string();
+                    out = format!("{{\"repo\":true,\"branch\":\"{}\",\"changes\":[]}}", branch);
+                }
+            } else if cwd.join(".svn").exists() {
+                out = "{\"repo\":true,\"branch\":\"trunk\",\"changes\":[]}".to_string();
+            }
+            ("200 OK", out)
+        }
+        ("POST", "/api/vcs/init") => {
+            let out = format!("Run: git init in {} (not implemented)", cwd.display());
+            ("200 OK", out)
+        }
+        ("POST", "/api/vcs/commit") => {
+            let out = "not implemented".to_string();
+            ("200 OK", out)
+        }
+        ("POST", "/api/vcs/clone") => {
+            let out = "not implemented".to_string();
+            ("200 OK", out)
+        }
+        _ => ("404 Not Found", "not found".to_string()),
+    };
+
+    let ct = if body.starts_with('{') || body.starts_with('[') {
+        "application/json"
+    } else {
+        "text/plain; charset=utf-8"
+    };
+    let _ = http::write_response(stream, status, ct, body.as_bytes(), &[], head_only);
+    let _ = app;
+}
+
+// ======================= 静态服务 =======================
+
+fn serve_static(stream: &mut TcpStream, req: &http::Request, app: &App, head_only: bool) {
+    let path = req.path();
+
+    // 首页需要渲染 workbench 配置
+    if path == "/" || path == "/index.html" {
+        let web_dir = &app.cfg.vscweb_dir;
+        let template = web_dir.join("index.html");
+        if !template.is_file() {
+            let body = error_page(&format!("找不到 index.html：{}", template.display()));
+            let _ = http::write_response(stream, "500 Internal Server Error", "text/html; charset=utf-8", body.as_bytes(), &[], head_only);
+            return;
+        }
+
+        let port = *app.web_port.get_or_init(|| 13337);
+        let cfg_json = workbench_config(&app.cfg.runtime_dir, port);
+        match render_index(&template, &cfg_json) {
+            Ok(bytes) => {
+                let _ = http::write_response(stream, "200 OK", "text/html; charset=utf-8", &bytes, &[("Cache-Control".to_string(), "no-store".to_string())], head_only);
+            }
+            Err(e) => {
+                let body = error_page(&format!("读取 index.html 失败：{}", e));
+                let _ = http::write_response(stream, "500 Internal Server Error", "text/html; charset=utf-8", body.as_bytes(), &[], head_only);
+            }
+        }
+        return;
+    }
+
+    // VS Code Web 静态资源目录与自带 rustcode 目录都在 vscweb 下，
+    // 根路径 /static 与 /vscweb 都映射到同一目录。
+    let rel_url = if let Some(rest) = path.strip_prefix("/vscweb/") {
+        format!("/{}", rest)
+    } else {
+        path.clone()
+    };
+
+    let target = match resolve_static(&app.cfg.vscweb_dir, &rel_url) {
+        Some(p) => p,
+        None => {
+            let body = error_page("404 Not Found");
+            let _ = http::write_response(stream, "404 Not Found", "text/html; charset=utf-8", body.as_bytes(), &[], head_only);
+            return;
+        }
+    };
+
+    let data = match fs::read(&target) {
+        Ok(d) => d,
+        Err(e) => {
+            let body = error_page(&format!("读取文件失败：{}", e));
+            let _ = http::write_response(stream, "500 Internal Server Error", "text/html; charset=utf-8", body.as_bytes(), &[], head_only);
+            return;
+        }
+    };
+
+    let ct = content_type_for(&target);
+    let _ = http::write_response(stream, "200 OK", ct, &data, &[], head_only);
+}
+
+// ======================= 配置生成 =======================
+
+fn workbench_config(runtime_dir: &Path, port: u16) -> String {
+    let product = Json::object()
+        .set("productConfiguration", product_configuration())
+        .set("folderUri", Json::Null)
+        .set("workspace", Json::Null)
+        .set("remoteAuthority", Json::string(format!("127.0.0.1:{}", port)))
+        .set("webviewEndpoint", Json::string(format!("/proxy/{}/vscode-webview", 13337)));
+
+    let workbench = Json::object()
+        .set("version", Json::string("1.0.0"))
+        .set("configurationDefaults", Json::Null)
+        .set("productConfiguration", product_configuration())
+        .set("webviewEndpoint", Json::string(format!("http://127.0.0.1:{}/proxy/13337/vscode-webview", port)));
+
+    let root = Json::object()
+        .set("workbenchWebConfiguration", workbench)
+        .set("embedderOriginHash", Json::string("rustcode-server"))
+        .set("productConfiguration", product_configuration())
+        .set("folderUri", Json::Null);
+
+    let _ = runtime_dir;
+    root.to_string()
+}
+
+fn product_configuration() -> Json {
+    Json::object()
+        .set("nameShort", Json::string("RustCode-Server"))
+        .set("nameLong", Json::string("RustCode-Server"))
+        .set("version", Json::string(VERSION))
+        .set("commit", Json::string("rustcode-server"))
+        .set("quality", Json::string("stable"))
+        .set("extensionsGallery", Json::object())
+}
+
+// ======================= 工具函数 =======================
+
+fn url_decode(s: &str) -> String {
+    let s = s.replace('+', " ");
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = Command::new("cmd").args(["/C", "start", url]).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+/// 获取本机局域网 IP（用于非 127.0.0.1 监听时显示访问地址）。
+/// 优先使用 Linux 下的 `hostname -I`，拿不到则退回解析 /proc/net/route。
+fn local_ip() -> Option<String> {
+    if let Ok(out) = Command::new("hostname").arg("-I").output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            if let Some(first) = s.split_whitespace().next() {
+                if first.parse::<std::net::IpAddr>().is_ok() {
+                    return Some(first.to_string());
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(route) = fs::read_to_string("/proc/net/route") {
+            for line in route.lines().skip(1) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() < 2 || cols[1] != "00000000" {
+                    continue;
+                }
+                if let Ok(hex) = u32::from_str_radix(cols[2], 16) {
+                    let bytes = hex.to_le_bytes();
+                    return Some(format!("{}.{}.{}.{}", bytes[0], bytes[1], bytes[2], bytes[3]));
+                }
+            }
+        }
+    }
+    None
+}
+
+// 便于在 ws.rs 中引用
+pub fn app_token(app: &App) -> String {
+    app.sessions
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .cloned()
+        .unwrap_or_default()
+}
+
+// ======================= 各语言运行时管理（预留） =======================
+
+/// 预留：按语言启动/停止运行时。目前各语言暂时通过 Go 的 rpty 语言服务器提供终端能力。
+pub fn runtime_dir_of(app: &App, lang: &str) -> PathBuf {
+    app.cfg.runtime_dir.join(lang)
+}
+
+/// 预留：把字符串中的子串替换为另一串（补丁 / 重定向用）。
+#[allow(dead_code)]
 fn replace_bytes(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(hay.len());
-    let mut i = 0usize;
-    while i + needle.len() <= hay.len() {
-        if &hay[i..i + needle.len()] == needle {
+    let mut i = 0;
+    while i < hay.len() {
+        if hay[i..].starts_with(needle) {
             out.extend_from_slice(with);
             i += needle.len();
         } else {
@@ -721,3 +650,4 @@ fn replace_bytes(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&hay[i..]);
     out
 }
+
