@@ -339,7 +339,7 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
     </nav>
     <div class="navright">
       <span class="chip" id="chipVersion"><i></i><b id="chipTag">v2.1</b></span>
-      <a class="btn out sm" id="navRepo" href="https://github.com/oranedev-boop/Rust-Code-Server" target="_blank" rel="noopener">仓库</a>
+      <a class="btn out sm" id="navRepo" href="https://github.com/RustCode-Server/RustCode-Server" target="_blank" rel="noopener">仓库</a>
       <a class="btn solid sm" href="#versions">下载</a>
     </div>
   </div>
@@ -362,7 +362,7 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/></svg>
             <span id="smartText">获取 RustCode-Server</span>
           </a>
-          <a class="btn out" href="https://github.com/oranedev-boop/Rust-Code-Server/releases" target="_blank" rel="noopener">全部版本</a>
+          <a class="btn out" href="https://github.com/RustCode-Server/RustCode-Server/releases" target="_blank" rel="noopener">全部版本</a>
         </div>
         <div id="detect"><span class="dt"></span><span id="detectText">正在识别你的设备…</span></div>
       </div>
@@ -470,7 +470,7 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
         <div class="shead" style="margin:0">
           <div class="eyebrow">Versions &amp; Downloads</div>
           <h2>下载最新版，或者翻一个旧的</h2>
-          <p>默认下载最新版；仓库里全部 12 个发布版本都在下面，点开任意一版就能直接下到它当时的包。</p>
+          <p>默认下载最新版；仓库里全部 12 个 tag 都在下面，其中 11 个版本已经带齐包，点开任意一行就能直接下到它当时的文件。</p>
         </div>
         <div class="vbadge"><i></i>最新 <span id="latestTag">v2.1</span></div>
       </div>
@@ -514,8 +514,8 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
           <p style="margin-top:12px">RustCode-Server 是 <b>HisterNab</b> 旗下的自研项目：Go 侧进程管理、Rust 侧静态服务、编辑器界面全部自己写。版本会一直按 2.x 往下走，每发一版官网就跟着加一行。</p>
         </div>
         <div class="acts">
-          <a class="btn solid" href="https://github.com/oranedev-boop/Rust-Code-Server" target="_blank" rel="noopener">进入项目仓库</a>
-          <a class="btn out" href="https://github.com/oranedev-boop/Rust-Code-Server/releases" target="_blank" rel="noopener">全部 Release</a>
+          <a class="btn solid" href="https://github.com/RustCode-Server/RustCode-Server" target="_blank" rel="noopener">进入项目仓库</a>
+          <a class="btn out" href="https://github.com/RustCode-Server/RustCode-Server/releases" target="_blank" rel="noopener">全部 Release</a>
         </div>
       </div>
     </div>
@@ -529,8 +529,8 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
       <span>© 2027 <b style="color:var(--ink);font-weight:600">HisterNab Organization</b> · RustCode-Server</span>
     </div>
     <div class="r">
-      <a href="https://github.com/oranedev-boop/Rust-Code-Server" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://github.com/oranedev-boop/Rust-Code-Server/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/RustCode-Server/RustCode-Server" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/RustCode-Server/RustCode-Server/releases" target="_blank" rel="noopener">Releases</a>
       <a href="#top">回到顶部</a>
     </div>
   </div>
@@ -539,7 +539,7 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
 <script>
 (function(){
   'use strict';
-  var OWNER = 'oranedev-boop', REPO = 'Rust-Code-Server';
+  var OWNER = 'RustCode-Server', REPO = 'RustCode-Server';
   var REPO_URL = 'https://github.com/' + OWNER + '/' + REPO;
 
   /* ===== 版本表：每发一版在这里加一行 ===== */
@@ -559,7 +559,7 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
     { tag:'v0.13', date:'2027-01-01', ids:OLD3 },
     { tag:'v0.12', date:'2027-01-01', ids:OLD3 },
     { tag:'v0.11', date:'2026-12-31', ids:OLD3 },
-    { tag:'v0.10', date:'2026-12-24', ids:OLD2 }
+    { tag:'v0.10', date:'2026-12-24', ids:[] }
   ];
 
   var LABEL = {
@@ -686,7 +686,7 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
         '<span class="t">' + r.tag + '</span>' +
         (i === 0 ? '<span class="flag">最新</span>' : '') +
         '<span class="dt">' + r.date + '</span>' +
-        '<span class="cnt">' + (miss ? ids.length + ' / ' + NEW7.length + ' 个文件' : NEW7.length + ' 个文件') + '</span>' +
+        '<span class="cnt">' + (ids.length === 0 ? '该版未发布资产' : (miss ? ids.length + ' / ' + NEW7.length + ' 个文件' : NEW7.length + ' 个文件')) + '</span>' +
         '<span class="sp"></span>' +
         '<span class="vexp">展开' + CARET_SVG + '</span>' +
         '<a class="go" href="' + TAGPAGE + r.tag + '#assets" target="_blank" rel="noopener">Release' +
@@ -694,7 +694,7 @@ footer{padding:40px 0 54px;border-top:1px solid var(--line);margin-top:8px}
       '</div>' +
       '<div class="vfiles" hidden>' + files + '</div>';
     }).join('') +
-    '<div class="vfoot">仓库里一共 ' + RELEASES.length + ' 个发布版本，从 ' + RELEASES[RELEASES.length - 1].tag + '（' + RELEASES[RELEASES.length - 1].date + '）一路到 ' + LATEST + '。点开任意一行，八个平台位全在：当年真发过的点「下载」直接拿；标「该版未发布」的是那一版当年没做这个平台的包，旁边的按钮直接给你最新版的同平台包。v0.14 起才有七平台 + 源码共八个文件，v0.11–v0.13 只有三个，v0.10 只有两个。每发一个新版，这里就多一行。</div>';
+    '<div class="vfoot">仓库里一共 ' + RELEASES.length + ' 个发布版本，从 ' + RELEASES[RELEASES.length - 1].tag + '（' + RELEASES[RELEASES.length - 1].date + '）一路到 ' + LATEST + '。点开任意一行，八个平台位全在：当年真发过的点「下载」直接拿；标「该版未发布」的是那一版当年没做这个平台的包，旁边的按钮直接给你最新版的同平台包。v0.14 起才有七平台 + 源码共八个文件，v0.11–v0.13 只有三个，v0.10 只保留了 tag、包未重建。每发一个新版，这里就多一行。</div>';
 
     var total = RELEASES.reduce(function(s, r){ return s + (r.ids || NEW7).length; }, 0);
     var oldest = RELEASES[RELEASES.length - 1];
