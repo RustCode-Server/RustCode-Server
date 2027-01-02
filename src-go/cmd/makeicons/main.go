@@ -20,7 +20,7 @@ var icoSizes = []int{16, 32, 48, 64, 128, 256}
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "[icons][error] %v\n", err)
+		fmt.Fprintf(os.Stderr, "[icons][错误] %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -34,20 +34,20 @@ func run() error {
 	masterPath := filepath.Join(root, "vscweb", "rustcode", "brand", "logo-master.png")
 	f, err := os.Open(masterPath)
 	if err != nil {
-		return fmt.Errorf("failed to open master image %s: %w", masterPath, err)
+		return fmt.Errorf("打开主图失败 %s: %w", masterPath, err)
 	}
 	src, err := png.Decode(f)
 	f.Close()
 	if err != nil {
-		return fmt.Errorf("failed to decode master image: %w", err)
+		return fmt.Errorf("解码主图失败: %w", err)
 	}
 
 	b := src.Bounds()
 	if b.Dx() != b.Dy() {
-		return fmt.Errorf("master image must be square, got %dx%d", b.Dx(), b.Dy())
+		return fmt.Errorf("主图必须是正方形，当前 %dx%d", b.Dx(), b.Dy())
 	}
 	if b.Dx() < 512 {
-		fmt.Printf("[icons] warning: master image is only %dx%d; upscaling to 512 will look blurry\n", b.Dx(), b.Dy())
+		fmt.Printf("[icons] 警告：主图仅 %dx%d，放大到 512 会变模糊\n", b.Dx(), b.Dy())
 	}
 
 	web := filepath.Join(root, "vscweb")
@@ -69,7 +69,7 @@ func run() error {
 			return err
 		}
 		rel, _ := filepath.Rel(root, p)
-		fmt.Printf("[icons] generated %s  %d bytes\n", rel, st.Size())
+		fmt.Printf("[icons] 已生成 %s  %d 字节\n", rel, st.Size())
 	}
 	return nil
 }
@@ -79,10 +79,10 @@ func writeResizedPNG(src image.Image, size int, path string) error {
 	var buf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestCompression}
 	if err := enc.Encode(&buf, img); err != nil {
-		return fmt.Errorf("failed to encode PNG: %w", err)
+		return fmt.Errorf("编码 PNG 失败: %w", err)
 	}
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-		return fmt.Errorf("failed to write %s: %w", path, err)
+		return fmt.Errorf("写入 %s 失败: %w", path, err)
 	}
 	return nil
 }
@@ -100,7 +100,7 @@ func writeICO(src image.Image, path string) error {
 		var buf bytes.Buffer
 		enc := png.Encoder{CompressionLevel: png.BestCompression}
 		if err := enc.Encode(&buf, img); err != nil {
-			return fmt.Errorf("failed to encode %dx%d PNG: %w", size, size, err)
+			return fmt.Errorf("编码 %dx%d PNG 失败: %w", size, size, err)
 		}
 		entries = append(entries, entry{size: size, data: buf.Bytes()})
 	}
@@ -132,7 +132,7 @@ func writeICO(src image.Image, path string) error {
 	}
 
 	if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
-		return fmt.Errorf("failed to write %s: %w", path, err)
+		return fmt.Errorf("写入 %s 失败: %w", path, err)
 	}
 	return nil
 }
@@ -212,7 +212,7 @@ func projectRoot() (string, error) {
 	if wd, err := os.Getwd(); err == nil && isRoot(wd) {
 		return wd, nil
 	}
-	return "", fmt.Errorf("cannot locate project root")
+	return "", fmt.Errorf("无法定位项目根目录")
 }
 
 func isRoot(dir string) bool {
