@@ -1,17 +1,17 @@
-# Third-party components
+# 第三方组件
 
 ## vscweb/
 
-This directory is a Web build of Microsoft VS Code (`code-oss` 1.107.0),
-copyright Microsoft Corporation, distributed under the MIT License. The original license is at
-<https://github.com/microsoft/vscode/blob/main/LICENSE.txt>.
+本目录是 Microsoft VS Code 的 Web 构建产物（`code-oss` 1.107.0），
+版权归 Microsoft Corporation 所有，按 MIT License 分发，原始许可证见
+<https://github.com/microsoft/vscode/blob/main/LICENSE.txt>。
 
-This project makes only two changes, both documented in `vscweb/RUSTCODE_PATCHES.md`:
+本项目的改动只有两处，都记录在 `vscweb/RUSTCODE_PATCHES.md`：
 
-1. `out/vs/workbench/workbench.web.main.internal.js` inlines `vscweb/rustcode/rustcode-pty-bridge.js`
-   so the stock Terminal panel uses this project's local PTY backend;
-2. `favicon.ico` / `code-192.png` / `code-512.png` / `manifest.json` are replaced with RustCode brand assets.
+1. `out/vs/workbench/workbench.web.main.internal.js` 内联了 `vscweb/rustcode/rustcode-pty-bridge.js`，
+   让原版 Terminal 面板走本项目的本地 PTY 后端；
+2. `favicon.ico` / `code-192.png` / `code-512.png` / `manifest.json` 换成 RustCode 的品牌资源。
 
-## Go / Rust dependencies
+## Go / Rust 依赖
 
-`src-go` uses the standard library only; `src-rs` has zero third-party crates (see `src-rs/Cargo.lock`).
+`src-go` 只用标准库；`src-rs` 零第三方 crate（见 `src-rs/Cargo.lock`）。

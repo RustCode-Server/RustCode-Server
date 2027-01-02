@@ -1,47 +1,48 @@
-# RustCode-Server source package
+# RustCode-Server 源码包说明
 
-This is the **source code**. Everything needed to build is here; only the Go and Rust toolchains are external.
+这是**源码**。`vscweb/`（VS Code Web 构建产物）已经整份放进仓库，克隆下来就能直接跑。
 
-## About `vscweb/`
+## 关于 vscweb/
 
-The full VS Code Web build is tracked in the Git repository, so a clone runs as-is:
+不需要再去任何地方拉前端：
 
 ```bash
-git clone https://github.com/RustCode-Server/RustCode-Server
-cd RustCode-Server
-ls vscweb/index.html      # present: the complete front end
+git clone https://github.com/oranedev-boop/Rust-Code-Server
+cd Rust-Code-Server
+ls vscweb/index.html      # 在，就是完整前端
 ```
 
-A lightweight source archive may omit the main `vscweb/` payload. In that case, clone the repository once and copy its `vscweb/` directory into this tree (or run the built `rustcode-patch` + `rustcode-icons` afterwards, which is idempotent).
+只有一种情况需要补：你手上是“轻量源码包”（不含 vscweb），那就再克隆一次本仓库，
+把 `vscweb/` 复制过去。
 
-## Layout
+## 目录
 
 ```
-src-go/     Go: PTY sessions, WebSocket, Rust backend supervisor, built-in VCS backend
-src-rs/     Rust: static server, /ws/pty forwarding, token checks, file API
-build/      build.sh  build-matrix.sh  package-matrix.sh  start.sh  windows/  arm64/
+src-go/     Golang：PTY 会话、WebSocket、Rust 后端守护
+src-rs/     Rust：静态服务、/ws/pty 反向转发、令牌校验
+build/      build.sh  build-arm64.sh  build-windows.sh  package.sh  start.sh  windows/
 config/     rustcode.json
-tools/      unwind-stub / winstub (Windows cross-link symbol stubs)
-lib/        toolchain placement notes
+tools/      unwind-stub（Windows 交叉链接的符号桩 crate）
+lib/        工具链放置说明
 ```
 
-## Build (run from the project root)
+## 构建（按目标选一个，都在项目根目录执行）
 
 ```bash
-./build/build.sh                                      # host Linux x64 -> dist/
-./build/build-matrix.sh linux amd64                   # any matrix target -> dist-linux-amd64/
-./build/build-matrix.sh linux arm64                   # fully static musl
-./build/build-matrix.sh windows amd64                 # cross-compile -> dist-windows-amd64/
-./build/package-matrix.sh                             # zip every built platform
+./build/build.sh            # 本机 Linux x64
+./build/build-arm64.sh      # Linux / Android arm64，全静态
+./build/build-windows.sh    # Windows x64（需要 mingw 导入库）
+./build/package.sh          # 打三个 zip
 ```
 
-Windows cross-builds additionally need:
+Windows 交叉构建额外需要：
 
 ```bash
 rustup target add x86_64-pc-windows-gnullvm
-export RUSTCODE_MINGW_ROOT=/path/to/mingw-root   # contains per-arch lib/libkernel32.a, or use RUSTCODE_MINGW_LIB=<...>/lib
+export RUSTCODE_MINGW_LIB=/path/to/mingw64/lib   # 里面要有 libkernel32.a
 ```
 
-## Go and Rust only
+## 只用 Go 与 Rust
 
-No Python / Node / Bun is invoked anywhere in the build chain. Patching, icon generation and verification are Go programs under `src-go/cmd/`; packaging uses `bash` + `zip`.
+构建链里没有任何 Python / Node / Bun 调用。补丁、图标生成、验收都是 `src-go/cmd/` 下的 Go 程序，
+打包用 `bash` + `zip`。
