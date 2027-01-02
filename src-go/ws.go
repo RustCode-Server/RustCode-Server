@@ -52,8 +52,8 @@ func Upgrade(conn net.Conn) (*wsConn, error) {
 	}
 	parts := strings.Fields(strings.TrimSpace(requestLine))
 	if len(parts) < 3 || !strings.EqualFold(parts[0], "GET") {
-		writeHTTPError(conn, "400 Bad Request", "only GET can be upgraded to WebSocket")
-		return nil, errors.New("malformed request line")
+		writeHTTPError(conn, "400 Bad Request", "只有 GET 可以升级为 WebSocket")
+		return nil, errors.New("非法的请求行")
 	}
 
 	headers := map[string]string{}
@@ -72,13 +72,13 @@ func Upgrade(conn net.Conn) (*wsConn, error) {
 	}
 
 	if !strings.EqualFold(headers["upgrade"], "websocket") {
-		writeHTTPError(conn, "426 Upgrade Required", "Upgrade: websocket is required")
-		return nil, errors.New("missing Upgrade header")
+		writeHTTPError(conn, "426 Upgrade Required", "需要 Upgrade: websocket")
+		return nil, errors.New("缺少 Upgrade 头")
 	}
 	key := headers["sec-websocket-key"]
 	if key == "" {
-		writeHTTPError(conn, "400 Bad Request", "missing Sec-WebSocket-Key")
-		return nil, errors.New("missing Sec-WebSocket-Key")
+		writeHTTPError(conn, "400 Bad Request", "缺少 Sec-WebSocket-Key")
+		return nil, errors.New("缺少 Sec-WebSocket-Key")
 	}
 
 	sum := sha1.Sum([]byte(key + wsGUID))
@@ -134,15 +134,15 @@ func (c *wsConn) ReadMessage() ([]byte, byte, error) {
 			payload = data
 		case opContinuation:
 			if msgOpcode == 0 {
-				return nil, 0, errors.New("received continuation frame without a starting frame")
+				return nil, 0, errors.New("收到了没有起始帧的续帧")
 			}
 			payload = append(payload, data...)
 		default:
-			return nil, 0, fmt.Errorf("unsupported opcode: %d", opcode)
+			return nil, 0, fmt.Errorf("不支持的 opcode: %d", opcode)
 		}
 
 		if len(payload) > maxFramePayload {
-			return nil, 0, errors.New("message exceeds size limit")
+			return nil, 0, errors.New("消息超过大小限制")
 		}
 		if fin {
 			return payload, msgOpcode, nil
@@ -178,12 +178,12 @@ func (c *wsConn) readFrame() (bool, byte, []byte, error) {
 		}
 		n := binary.BigEndian.Uint64(ext[:])
 		if n > maxFramePayload {
-			return false, 0, nil, errors.New("frame too large")
+			return false, 0, nil, errors.New("帧过大")
 		}
 		length = int(n)
 	}
 	if length > maxFramePayload {
-		return false, 0, nil, errors.New("frame too large")
+		return false, 0, nil, errors.New("帧过大")
 	}
 
 	var maskKey [4]byte
@@ -216,7 +216,7 @@ func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if c.closed {
-		return errors.New("WebSocket already closed")
+		return errors.New("WebSocket 已关闭")
 	}
 
 	header := make([]byte, 0, 10)
