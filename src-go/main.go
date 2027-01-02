@@ -39,8 +39,8 @@ type readyInfo struct {
 }
 
 func main() {
-	configPath := flag.String("config", filepath.Join("config", "rustcode.json"), "path to the config file (relative to the project root)")
-	desktopMode := flag.Bool("desktop", false, "desktop mode: the home page becomes a desktop panel (start menu / taskbar / windowed IDE)")
+	configPath := flag.String("config", filepath.Join("config", "rustcode.json"), "配置文件路径（相对项目根目录）")
+	desktopMode := flag.Bool("desktop", false, "桌面模式：首页改为桌面面板（开始菜单 / 任务栏 / 窗口化 IDE）")
 	flag.Parse()
 
 	cfg, err := LoadConfig(*configPath)
@@ -51,25 +51,25 @@ func main() {
 
 	logger, closeLog, err := newLogger(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[rustcode-go] failed to initialize logging: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[rustcode-go] 初始化日志失败: %v\n", err)
 		os.Exit(2)
 	}
 	defer closeLog()
 
-	logger.Printf("RustCode-Server Go side starting, version %s, platform %s", version, runtimeGOOS)
+	logger.Printf("RustCode-Server Go 侧启动，版本 %s，平台 %s", version, runtimeGOOS)
 	if *desktopMode {
-		logger.Printf("desktop mode (--desktop) enabled: home page is the desktop panel, IDE opens in a window")
+		logger.Printf("桌面模式（--desktop）已开启：首页为桌面面板，IDE 以窗口形式打开")
 	}
 	if IsAndroid() {
-		logger.Printf("Android environment detected: shell will be resolved from the fallback chain (Termux / $SHELL / /system/bin/sh)")
+		logger.Printf("检测到 Android 环境：shell 将按兜底链选择（Termux / $SHELL / /system/bin/sh）")
 	}
 
 	root, err := os.Getwd()
 	if err != nil {
-		logger.Fatalf("cannot get current working directory: %v", err)
+		logger.Fatalf("无法获取当前工作目录: %v", err)
 	}
 	if err := checkEnvironment(cfg, root, logger); err != nil {
-		logger.Fatalf("environment check failed: %v", err)
+		logger.Fatalf("环境检查失败: %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -77,18 +77,18 @@ func main() {
 
 	rustCmd, ready, err := startRustBackend(ctx, cfg, root, *configPath, *desktopMode, logger)
 	if err != nil {
-		logger.Fatalf("failed to start Rust backend: %v", err)
+		logger.Fatalf("启动 Rust 后端失败: %v", err)
 	}
-	logger.Printf("Rust backend is ready (pid=%d)", rustCmd.Process.Pid)
+	logger.Printf("Rust 后端已就绪 (pid=%d)", rustCmd.Process.Pid)
 	if len(ready.URLs) == 0 {
 		ready.URLs = []string{ready.URL}
 	}
 	for _, u := range ready.URLs {
-		logger.Printf("Access URL: %s", u)
+		logger.Printf("访问地址: %s", u)
 	}
 
 	if err := serveWS(cfg, logger); err != nil {
-		logger.Printf("WebSocket service exited unexpectedly: %v", err)
+		logger.Printf("WebSocket 服务异常退出: %v", err)
 	}
 
 	shutdownEverything(cfg)
@@ -99,7 +99,7 @@ func main() {
 		_ = rustCmd.Process.Signal(syscall.SIGTERM)
 		_, _ = rustCmd.Process.Wait()
 	}
-	logger.Printf("RustCode-Server exited")
+	logger.Printf("RustCode-Server 已退出")
 }
 
 func newLogger(cfg Config) (*log.Logger, func(), error) {
@@ -130,23 +130,23 @@ func checkEnvironment(cfg Config, root string, logger *log.Logger) error {
 	}
 	for _, p := range must {
 		if _, err := os.Stat(p); err != nil {
-			return fmt.Errorf("missing required file %s: %w", p, err)
+			return fmt.Errorf("缺少必需文件 %s: %w", p, err)
 		}
 	}
 
 	// lib/ 只用于记录工具链来源，分发包里可以没有，缺了只告警不阻止启动。
 	libDir := filepath.Join(root, "lib")
 	if st, err := os.Stat(libDir); err != nil || !st.IsDir() {
-		logger.Printf("note: lib/ directory not found (only needed in the source tree, not in release packages)")
+		logger.Printf("提示: 未找到 lib/ 目录（源码树才需要，分发包无所谓）")
 	} else if _, err := os.Stat(filepath.Join(libDir, "README.md")); err != nil {
-		logger.Printf("warning: lib/README.md not found; dependency provenance is not recorded")
+		logger.Printf("警告: lib/README.md 不存在，依赖来源未记录")
 	} else {
-		logger.Printf("lib/ check passed (%s)", libDir)
+		logger.Printf("lib/ 检查通过（%s）", libDir)
 	}
 
 	if cfg.Terminal.LinuxShell != "" {
 		if _, err := os.Stat(cfg.Terminal.LinuxShell); err != nil {
-			logger.Printf("warning: configured shell %s does not exist: %v", cfg.Terminal.LinuxShell, err)
+			logger.Printf("警告: 配置的 shell %s 不存在: %v", cfg.Terminal.LinuxShell, err)
 		}
 	}
 	return nil
@@ -158,7 +158,7 @@ func startRustBackend(ctx context.Context, cfg Config, root, configPath string, 
 
 	bin := filepath.Join(root, cfg.Backend.Binary)
 	if st, err := os.Stat(bin); err != nil || st.Mode()&0o111 == 0 {
-		return nil, ready, fmt.Errorf("%s does not exist or is not executable", bin)
+		return nil, ready, fmt.Errorf("%s 不存在或不可执行", bin)
 	}
 
 	args := append([]string{}, cfg.Backend.Args...)
@@ -220,7 +220,7 @@ func startRustBackend(ctx context.Context, cfg Config, root, configPath string, 
 					}
 					continue
 				}
-				logger.Printf("cannot parse Rust readiness line: %s", payload)
+				logger.Printf("无法解析 Rust 就绪信息: %s", payload)
 				continue
 			}
 			logger.Printf("[rust] %s", line)
@@ -245,30 +245,30 @@ func startRustBackend(ctx context.Context, cfg Config, root, configPath string, 
 	case info := <-readyCh:
 		return cmd, info, nil
 	case err := <-errCh:
-		return nil, ready, fmt.Errorf("Rust backend exited early: %v", err)
+		return nil, ready, fmt.Errorf("Rust 后端提前退出: %v", err)
 	case <-time.After(20 * time.Second):
 		_ = cmd.Process.Kill()
-		return nil, ready, fmt.Errorf("timed out waiting for Rust backend to become ready (20s)")
+		return nil, ready, fmt.Errorf("等待 Rust 后端就绪超时（20s）")
 	}
 }
 
 // serveWS 在回环地址上监听并升级 WebSocket 连接。
 func serveWS(cfg Config, logger *log.Logger) error {
 	if !isLoopback(cfg.Go.Host) {
-		return fmt.Errorf("go.host must be a loopback address (127.0.0.1 or ::1), got %q", cfg.Go.Host)
+		return fmt.Errorf("go.host 必须是回环地址（127.0.0.1 或 ::1），当前为 %q", cfg.Go.Host)
 	}
 	addr := net.JoinHostPort(cfg.Go.Host, fmt.Sprintf("%d", cfg.Go.Port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+		return fmt.Errorf("监听 %s 失败: %w", addr, err)
 	}
-	logger.Printf("pty WebSocket listening on ws://%s/pty", addr)
+	logger.Printf("pty WebSocket 监听于 ws://%s/pty", addr)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		s := <-sigCh
-		logger.Printf("received signal %v, shutting down", s)
+		logger.Printf("收到信号 %v，准备退出", s)
 		_ = ln.Close()
 		shutdownEverything(cfg)
 		os.Exit(0)
@@ -280,14 +280,14 @@ func serveWS(cfg Config, logger *log.Logger) error {
 			if errorsIsClosed(err) {
 				return nil
 			}
-			logger.Printf("accept failed: %v", err)
+			logger.Printf("接受连接失败: %v", err)
 			continue
 		}
 		go func(nc net.Conn) {
 			defer nc.Close()
 			ws, err := Upgrade(nc)
 			if err != nil {
-				logger.Printf("WebSocket upgrade failed: %v", err)
+				logger.Printf("WebSocket 升级失败: %v", err)
 				return
 			}
 			client := newClient(ws, cfg, logger)

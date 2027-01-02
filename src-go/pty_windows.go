@@ -97,14 +97,14 @@ func OpenPTY() (*PTY, error) {
 	// 输入管道：conpty 读 rIn，我们写 wIn
 	var rIn, wIn syscall.Handle
 	if err := syscall.CreatePipe(&rIn, &wIn, nil, 0); err != nil {
-		return nil, fmt.Errorf("failed to create input pipe: %w", err)
+		return nil, fmt.Errorf("创建输入管道失败: %w", err)
 	}
 	// 输出管道：conpty 写 wOut，我们读 rOut
 	var rOut, wOut syscall.Handle
 	if err := syscall.CreatePipe(&rOut, &wOut, nil, 0); err != nil {
 		syscall.CloseHandle(rIn)
 		syscall.CloseHandle(wIn)
-		return nil, fmt.Errorf("failed to create output pipe: %w", err)
+		return nil, fmt.Errorf("创建输出管道失败: %w", err)
 	}
 
 	var hpc syscall.Handle
@@ -119,7 +119,7 @@ func OpenPTY() (*PTY, error) {
 		syscall.CloseHandle(wIn)
 		syscall.CloseHandle(rOut)
 		syscall.CloseHandle(wOut)
-		return nil, fmt.Errorf("CreatePseudoConsole failed: HRESULT=0x%08X (requires Windows 10 1809+)", uint32(hr))
+		return nil, fmt.Errorf("CreatePseudoConsole 失败: HRESULT=0x%08X（需要 Windows 10 1809+）", uint32(hr))
 	}
 
 	// conpty 已持有 rIn / wOut，父进程要关掉自己那份，避免句柄泄漏。
@@ -144,7 +144,7 @@ func (p *PTY) SetSize(cols, rows uint16) error {
 	size := coord{X: int16(cols), Y: int16(rows)}
 	hr, _, _ := procResizePseudoConsole.Call(uintptr(p.hpc), uintptr(*(*uint32)(unsafe.Pointer(&size))))
 	if int32(hr) < 0 {
-		return fmt.Errorf("ResizePseudoConsole failed: HRESULT=0x%08X", uint32(hr))
+		return fmt.Errorf("ResizePseudoConsole 失败: HRESULT=0x%08X", uint32(hr))
 	}
 	return nil
 }
@@ -211,13 +211,13 @@ func newProcess(shell string, args []string, cwd string, env []string, pty *PTY)
 	var attrSize uintptr
 	procInitializeProcThreadAttr.Call(0, 1, 0, uintptr(unsafe.Pointer(&attrSize)))
 	if attrSize == 0 {
-		return nil, fmt.Errorf("InitializeProcThreadAttributeList size query failed")
+		return nil, fmt.Errorf("InitializeProcThreadAttributeList 取大小失败")
 	}
 	attrBuf := make([]byte, attrSize)
 	attrList := unsafe.Pointer(&attrBuf[0])
 	r, _, e := procInitializeProcThreadAttr.Call(uintptr(attrList), 1, 0, uintptr(unsafe.Pointer(&attrSize)))
 	if r == 0 {
-		return nil, fmt.Errorf("InitializeProcThreadAttributeList failed: %v", e)
+		return nil, fmt.Errorf("InitializeProcThreadAttributeList 失败: %v", e)
 	}
 	defer procDeleteProcThreadAttr.Call(uintptr(attrList))
 
@@ -230,7 +230,7 @@ func newProcess(shell string, args []string, cwd string, env []string, pty *PTY)
 		0, 0,
 	)
 	if r == 0 {
-		return nil, fmt.Errorf("UpdateProcThreadAttribute failed: %v", e)
+		return nil, fmt.Errorf("UpdateProcThreadAttribute 失败: %v", e)
 	}
 
 	// 2) STARTUPINFOEXW
@@ -250,7 +250,7 @@ func newProcess(shell string, args []string, cwd string, env []string, pty *PTY)
 		&pi,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("CreateProcess failed: %w", err)
+		return nil, fmt.Errorf("CreateProcess 失败: %w", err)
 	}
 	syscall.CloseHandle(pi.Thread)
 
