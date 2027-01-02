@@ -16,7 +16,7 @@ type PTY struct {
 	Name   string
 }
 
-var errUnsupported = errors.New("RustCode-Server's pty implementation supports Linux and Windows only (see src-go/pty_linux.go and src-go/pty_windows.go)")
+var errUnsupported = errors.New("RustCode-Server 的 pty 实现当前只支持 Linux（见 src-go/pty_linux.go）")
 
 func OpenPTY() (*PTY, error) { return nil, errUnsupported }
 
