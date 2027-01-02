@@ -1,0 +1,93 @@
+name: v22-picker
+
+# 一次性：把「打开文件夹 / 打开文件」改成顶部服务器路径选择框，并只替换各包里的前端文件（不重编二进制）。跑完自删。
+on:
+  push:
+    paths:
+      - '.github/workflows/v22-picker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 取回新前端
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/fs.tgz 'https://aka.doubaocdn.com/s/UXXGWVTcZH'
+          tar xzf /tmp/fs.tgz -C .
+          ls -l vscweb/rustcode/rustcode-fs.js
+
+      - name: 替换各包里的前端文件
+        run: |
+          set -uo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq zip
+          TAG=v2.2
+          rm -rf /tmp/a /tmp/x && mkdir -p /tmp/a /tmp/x
+          for p in linux-amd64 linux-arm64 linux-armv7 linux-386 windows-amd64 windows-arm64 windows-386 src; do
+            f="RustCode-Server-$p.zip"
+            if ! gh release download "$TAG" --pattern "$f" --dir /tmp/a --clobber; then
+              echo "::warning::下载失败 $f"
+              continue
+            fi
+            d="/tmp/x/$p"; mkdir -p "$d"
+            unzip -q "/tmp/a/$f" -d "$d" || { echo "::error::解压失败 $f"; continue; }
+            found=$(find "$d" -name 'rustcode-fs.js' -path '*rustcode*' | head -1)
+            if [ -z "$found" ]; then
+              echo "::warning::$f 里没有 rustcode-fs.js（可能包结构不同）"
+              continue
+            fi
+            cp vscweb/rustcode/rustcode-fs.js "$found"
+            top=$(ls "$d")
+            ( cd "$d" && rm -f "/tmp/a/$f.out" && zip -qr "/tmp/a/$f.out" "$top" )
+            mv "/tmp/a/$f.out" "/tmp/a/$f"
+            echo "重建完成 $f （$(stat -c%s "/tmp/a/$f") 字节）"
+          done
+
+      - name: 覆盖上传
+        run: |
+          set -uo pipefail
+          TAG=v2.2
+          shopt -s nullglob
+          files=(/tmp/a/*.zip)
+          echo "待上传 ${#files[@]} 个"
+          for f in "${files[@]}"; do gh release upload "$TAG" "$f" --clobber || echo "::error::上传失败 $f"; done
+          gh release view "$TAG" --json assets --jq '.assets[].name' || true
+
+      - name: 补充发布说明
+        run: |
+          set -uo pipefail
+          TAG=v2.2
+          gh release view "$TAG" --json body --jq .body > /tmp/old.md || true
+          cat >> /tmp/new.md <<'EOF'
+          EOF
+          cp /tmp/old.md /tmp/new.md 2>/dev/null || : > /tmp/new.md
+          if ! grep -q '打开文件夹』已经在页面顶部' /tmp/new.md; then
+            cat >> /tmp/new.md <<'EOF'
+
+          ### 修订：打开文件夹 / 打开文件改成顶部选择框
+
+          之前是“把焦点交给左侧资源管理器”，这次按使用习惯换成更直接的：点「打开文件夹」（欢迎页那个按钮、资源管理器顶部工具栏图标、或 Ctrl+O 打开文件）后，**页面顶部弹出一个服务器路径选择框**，里面是服务器上的真实目录（默认高亮“就在这一层打开”），双击目录进入、选中后点「打开此文件夹」就好了；打开文件同理，选中文件直接开在右侧编辑器面板里。
+          EOF
+          fi
+          gh release edit "$TAG" --notes-file /tmp/new.md || echo "::warning::说明更新失败"
+
+      - name: 提交前端并删除自身
+        if: always()
+        run: |
+          set -uo pipefail
+          git config user.name 'oranedev-boop'
+          git config user.email '2960707325@qq.com'
+          git add vscweb/rustcode/rustcode-fs.js
+          git rm -q .github/workflows/v22-picker.yml || true
+          git commit -m 'v2.2: 打开文件夹/打开文件改为页面顶部服务器路径选择框' || true
+          git push origin HEAD:master || true
