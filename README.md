@@ -1,149 +1,186 @@
 # RustCode-Server
 
-仅在本机运行的 Web IDE 服务：**前端是 VS Code Web 原件**（底部 Panel 的 Terminal 标签），
-**Rust** 负责静态资源与 WebSocket 转发，**Golang** 负责 PTY（伪终端）与 shell 生命周期。
+A self-hosted web IDE server with a **stock VS Code Web front end**: **Rust** serves static files and forwards WebSocket traffic, and **Go** manages PTYs and shell lifetimes. Everything runs as static binaries — no Node.js, no `node_modules`, no JS runtime.
 
-> PTY ≠ TTY。本项目代码、变量名、协议字段与文档中一律使用 `pty`。
+> PTY ≠ TTY. The code, variable names, protocol fields and docs in this project always use `pty`.
 
-## 为什么比原版 code-server 快
+## Why it is faster than upstream code-server
 
-原版 code-server 是 **Node 进程**：HTTP、WebSocket、静态文件、终端全都排在一个事件循环里，
-终端还依赖 `node-pty` 这个原生模块。本项目把这一层整个拿掉：
+Upstream code-server is a **Node process**: HTTP, WebSocket, static files and the terminal all share one event loop, and the terminal depends on the native `node-pty` module. This project removes that layer entirely:
 
-| 环节 | 原版 code-server | 本项目 |
+| Stage | Upstream code-server | RustCode-Server |
 | --- | --- | --- |
-| 静态文件 | Node `fs.createReadStream` + stream 管道 | Rust 直接 `open`/`read`/`write` 到 socket |
-| 终端 | `node-pty` 原生模块 + Node 回调 | Go 直接 `read`/`write` pty 主设备 fd |
-| 转发 | 单进程内多跳 | Rust `/ws/pty` ↔ Go `/pty`，两跳固定路径 |
-| 运行时 | 需要 Node + `node_modules` | 静态二进制，无解释器、无依赖 |
-| 扩展宿主 | 另起进程 | 不启动 |
+| Static files | Node `fs.createReadStream` + stream pipeline | Rust `open`/`read`/`write` straight to the socket |
+| Terminal | native `node-pty` module + Node callbacks | Go `read`/`write` directly on the pty master fd |
+| Forwarding | multiple hops inside one process | Rust `/ws/pty` ↔ Go `/pty`, a fixed two-hop path |
+| Runtime | Node + `node_modules` required | static binaries, no interpreter, no dependencies |
+| Extension host | separate process | not started |
 
-没有 JS 运行时、没有 GC 抖动、没有 `node_modules` 解析，也没有事件循环把
-28.7MB 的 `workbench.web.main.internal.js` 和终端字节流排在一个队列里。
+No JS runtime, no GC pauses, no `node_modules` resolution, and no event loop queueing a 28.7 MB `workbench.web.main.internal.js` behind terminal byte streams.
 
-**关于"快 3.5 倍"这个数**：是使用者在自己的机器上实测得出的（对比原版 code-server），
-本仓库没有内置基准测试，也没有把它写成通用结论。要可复现的数字，就跑 `src-go/cmd/bench`（待补）。
+**About the "3.5× faster" figure:** it comes from the author's own measurement against upstream code-server on the author's machine. This repository contains no built-in benchmark and does not claim it as a universal result. For reproducible numbers, run `src-go/cmd/bench` (not yet included).
 
-## 数据流
+## Features
+
+- **Stock VS Code Web UI** — the real VS Code workbench (Explorer, editor, Terminal panel, Source Control, extensions gallery via Open VSX), served locally.
+- **Built-in file manager** — folder and file access operates on the **server's** filesystem. "Open Folder" / "Open File" show a light path picker above the editor; the Explorer shows only the opened workspace. Browser refreshes never lose the workspace because nothing depends on the client's filesystem.
+- **Built-in Git and SVN** — clone, stage, commit, tag, push and init from the Source Control view, implemented by the bundled Go engine (`go-git` for Git, HTTP-DAV for SVN). The target machine does not need `git` or `svn` installed.
+- **Run and preview inside the editor** — press ▶ to build/run supported languages; HTML/XHTML/MHTML files render in a built-in preview with relative assets resolved; GUI programs can run on a virtual display (Xvfb).
+- **Interface languages** — switch in Settings without reloading the page (SPA in-place switch) and the choice persists. Default is English; Simplified Chinese translates the full editor shell as well as the custom UI; the picker lists ~185 languages grouped by region.
+- **Themes** — light and dark color themes (Light Modern, Light+, Dark Modern, Dark+, Monokai, Solarized, Quiet Light, Abyss, Kimbie, Seti and more) switch for real and survive a refresh.
+- **Desktop mode** — `./start.sh --desktop` turns the home page into a desktop-style panel (start menu, taskbar, clock, draggable/resizable/minimizable windows) with the IDE opened in a window; `start.bat --desktop` does the same on Windows.
+- **Seven platform packages** — Windows and Linux on amd64, arm64, armv7 (Linux only) and 386, plus a source archive. Every runtime package bundles the complete `vscweb/` front end and runs straight after extraction.
+
+## Architecture
 
 ```
-VS Code Web 原版 Terminal Panel
+VS Code Web Terminal panel
               ↕
-       xterm.js 终端实例
+       xterm.js terminal
               ↕
-       WebSocket /ws/pty           (Rust, 默认 127.0.0.1:8765，可开内网/公网)
+       WebSocket /ws/pty           (Rust, default 127.0.0.1:8765; loopback/LAN/public)
               ↕
-          Rust 后端
+          Rust backend
               ↕
-   回环 WebSocket ws://127.0.0.1:8766/pty   (纯转发，不解码)
+   loopback WebSocket ws://127.0.0.1:8766/pty   (plain forwarding, no decoding)
               ↕
-        Golang PTY
+        Go PTY service
               ↕
-      本机 shell 及子进程
+      local shell and child processes
 ```
 
-## 目录
+## Repository layout
 
 ```
 RustCode-Server/
-├── build/          构建与启动脚本（build.sh / start.sh / build-arm64.sh / build-windows.sh）
-├── config/         rustcode.json（唯一配置来源）
-├── dist/           构建产物：rustcode-go、rustcode-server
-├── dist-arm64/     Linux / Android arm64 静态产物
-├── dist-windows/   Windows x64 产物（含 start.bat）
-├── tools/          构建辅助（unwind-stub：Windows 交叉链接用的符号桩）
-├── lib/            随项目分发的依赖说明（见 lib/README.md）
-├── logs/           go.log、rustcode-server.log
-├── src-go/         Golang：PTY、WebSocket 服务、Rust 后端守护
-├── src-rs/         Rust：静态服务、/ws/pty 转发、令牌校验
-└── vscweb/         VS Code Web（原版产物 + 本项目的 pty 桥接补丁）
+├── build/          build, packaging and start scripts
+├── config/         rustcode.json (single source of configuration)
+├── docs/           project website (GitHub Pages)
+├── instscript/     install.sh helper
+├── lib/            toolchain placement notes (see lib/README.md)
+├── logs/           go.log, rustcode-server.log
+├── src-go/         Go: PTY sessions, WebSocket service, Rust backend supervisor, VCS backend
+├── src-rs/         Rust: static server, /ws/pty forwarding, token checks, file API
+├── tools/          build helpers (unwind-stub / winstub for Windows cross-linking)
+└── vscweb/         VS Code Web (stock build + RustCode patches + brand icons)
 ```
 
-## 构建
+## Download
 
-在项目根目录执行：
+Prebuilt archives are published on the [Releases page](https://github.com/RustCode-Server/RustCode-Server/releases):
+
+| Asset | Platform |
+| --- | --- |
+| `RustCode-Server-windows-amd64.zip` | Windows x64 |
+| `RustCode-Server-windows-arm64.zip` | Windows ARM64 |
+| `RustCode-Server-windows-386.zip` | Windows x86 |
+| `RustCode-Server-linux-amd64.zip` | Linux x64 |
+| `RustCode-Server-linux-arm64.zip` | Linux ARM64 (also Termux) |
+| `RustCode-Server-linux-armv7.zip` | Linux ARMv7 |
+| `RustCode-Server-linux-386.zip` | Linux x86 |
+| `RustCode-Server-src.zip` | Source archive |
+
+Every runtime archive contains the full `vscweb/` front end, the config, binaries and a start script. Extract it and run:
+
+```bash
+./start.sh              # Linux
+start.bat               # Windows
+```
+
+## Build from source
+
+Run from the project root:
 
 ```bash
 ./build/build.sh
 ```
 
-它会做五件事：
+This does five things:
 
-1. 检查 `lib/`、`vscweb/`、`config/` 与工具链（优先 `lib/toolchain/`，否则回退系统并告警）；
-2. 编译 `src-go/` → `dist/rustcode-go`；
-3. 编译 `src-rs/` → `dist/rustcode-server`（`cargo build --release --offline`，零第三方 crate）；
-4. 运行 `dist/rustcode-patch`（Go 工具），把 pty 桥接代码内联进 VS Code Web bundle（幂等）；
-5. 运行 `dist/rustcode-icons`（Go 工具），由主图生成 favicon 与 PWA 图标。
+1. Checks `lib/`, `vscweb/`, `config/` and the toolchains (prefers `lib/toolchain/`, otherwise falls back to system tools with a warning);
+2. Builds `src-go/` → `dist/rustcode-go` (plus the helper binaries);
+3. Builds `src-rs/` → `dist/rustcode-server` (`cargo build --release --offline`, zero third-party crates);
+4. Runs `dist/rustcode-patch` (Go tool) to inline the pty bridge into the VS Code Web bundle (idempotent);
+5. Runs `dist/rustcode-icons` (Go tool) to generate favicons and PWA icons from the master icon.
 
-三平台分别用哪个脚本：
-
-| 目标 | 命令 | 产物目录 | 链接方式 |
-| --- | --- | --- | --- |
-| Linux / Android arm64 | `./build/build-arm64.sh` | `dist-arm64/` | 全静态（Go `CGO_ENABLED=0`；Rust `aarch64-unknown-linux-musl` + `rust-lld` 自包含） |
-| Windows x64 | `./build/build-windows.sh` | `dist-windows/` | `x86_64-pc-windows-gnullvm` + `panic=abort` + `tools/unwind-stub` 符号桩 |
-| 本机（Linux x64） | `./build/build.sh` | `dist/` | 本机动态链接 |
-
-构建 Windows 版需要 MSYS2 的 mingw64 导入库（`libkernel32.a` 等），用 `RUSTCODE_MINGW_LIB` 指向它：
+The multi-platform matrix build is:
 
 ```bash
-RUSTCODE_MINGW_LIB=/path/to/mingw64/lib ./build/build-windows.sh
+./build/build-matrix.sh <linux|windows> <amd64|arm64|armv7|386>
+./build/package-matrix.sh                       # package every built platform
+./build/package-matrix.sh linux amd64           # or just one
 ```
 
-## 分发包
-
-三个 zip 都由 `./build/package.sh` 生成，**运行时包都自带完整 `vscweb`**（解压即用，不用再拉前端）：
-
-| 包 | 体积 | 内容 |
+| Target | Rust target | Notes |
 | --- | --- | --- |
-| `RustCode-Server-arm64.zip` | 约 40 MB | 5 个 arm64 静态二进制 + `vscweb/` + `config/` + `start.sh` + `README-ARM64.md` |
-| `RustCode-Server-Windows-x64.zip` | 约 40 MB | 5 个 `.exe` + `vscweb/` + `config/` + `start.bat` + `README-Windows.md` |
-| `RustCode-Server-src.zip` | 约 430 KB | 源码；不含 `vscweb` 主体（见包内 `SOURCE-README.md`） |
+| linux/amd64 | `x86_64-unknown-linux-musl` | fully static (musl, `rust-lld`, `CGO_ENABLED=0`) |
+| linux/arm64 | `aarch64-unknown-linux-musl` | fully static |
+| linux/armv7 | `armv7-unknown-linux-musleabihf` | fully static |
+| linux/386 | `i686-unknown-linux-musl` | fully static |
+| windows/amd64 | `x86_64-pc-windows-gnullvm` | `panic=abort` + `tools/unwind-stub` + `tools/winstub` |
+| windows/arm64 | `aarch64-pc-windows-gnullvm` | same |
+| windows/386 | `i686-pc-windows-gnullvm` | same |
 
-包内的 `vscweb` 已经打好终端桥补丁、换好品牌图标，所以解压后不需要再跑 `rustcode-patch`。
+Prerequisites:
 
-## 启动
+```bash
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+  armv7-unknown-linux-musleabihf i686-unknown-linux-musl \
+  x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm i686-pc-windows-gnullvm
+```
 
-在项目根目录执行：
+Windows targets also need MSYS2 mingw import libraries (`libkernel32.a`, etc.). Point the build at them with `RUSTCODE_MINGW_ROOT=<root>` (the script picks the per-architecture `lib` directory) or set `RUSTCODE_MINGW_LIB=<...>/lib` for a single architecture.
+
+Older single-target helpers are still present: `./build/build-arm64.sh`, `./build/build-windows.sh` and `./build/package.sh`.
+
+## Running
+
+From the source tree:
 
 ```bash
 ./build/start.sh
 ```
 
-启动后终端会打印带令牌的访问地址（绑定 `0.0.0.0` 时会同时打印内网地址与本机地址），形如：
-
-```
-Rust 后端已就绪 (pid=1234)
-访问地址: http://192.168.1.23:8765/?token=xxxxxxxx
-访问地址: http://127.0.0.1:8765/?token=xxxxxxxx
-pty WebSocket 监听于 ws://127.0.0.1:8766/pty
-```
-
-用浏览器打开该地址即可。**必须带 `?token=`**，否则返回 403；首次访问会写入 `rustcode_token` Cookie，后续静态资源与 `/ws/pty` 依赖该 Cookie。
-
-### 桌面模式（`--desktop`）
+or from an extracted package:
 
 ```bash
-./start.sh --desktop        # 分发包内；源码树用 ./build/start.sh --desktop
+./start.sh
 ```
 
-加 `--desktop` 后首页 `/` 变成一张桌面面板（`vscweb/desktop.html`），IDE 本体改由 `/ide.html` 提供，在桌面里以窗口打开：
+On startup the terminal prints access URLs containing the token (when bound to `0.0.0.0`, both the LAN address and the loopback address are printed), for example:
 
-- 底部面板：开始菜单（搜索应用 / 全屏 / 重载）、窗口任务条、时钟与日期
-- 窗口：拖标题栏移动、双击标题栏最大化 / 还原、右下角拖拽缩放、最小化到任务栏
-- 应用：RustCode-Server IDE（同源 iframe 载入 `/ide.html`）、终端（xterm.js + 服务端 `/ws/pty`）、关于
-- 不加 `--desktop` 时行为与之前完全一致：首页直接是 IDE
+```
+RustCode-Server 2.3.0 listening on 0.0.0.0:8765
+Access URL: http://192.168.1.23:8765/?token=xxxxxxxx
+Access URL: http://127.0.0.1:8765/?token=xxxxxxxx
+```
 
-Windows 下 `start.bat --desktop` 同理。
+Open one of these URLs in a browser. **The `?token=` parameter is required** on first access; otherwise the server returns 403. A successful visit sets the `rustcode_token` HttpOnly cookie, which subsequent static requests and `/ws/pty` use.
 
-## 网络访问（内网 / 公网）
+### Desktop mode (`--desktop`)
 
-由 `config/rustcode.json` 的 `network.mode` 控制，启动时由 Rust 校验：
+```bash
+./start.sh --desktop        # extracted package; use ./build/start.sh --desktop in the source tree
+```
 
-| mode | `rust.host` 允许值 | 行为 |
+With `--desktop`, the home page `/` becomes a desktop panel (`vscweb/desktop.html`) and the IDE is served at `/ide.html`, opened as a window inside the desktop:
+
+- bottom panel: start menu (search apps / full screen / reload), task bar, clock and date
+- windows: drag the title bar to move, double-click to maximize/restore, drag the bottom-right corner to resize, minimize to the task bar
+- built-in apps: RustCode-Server IDE (`/ide.html` in a same-origin iframe), Terminal (xterm.js + server `/ws/pty`), About
+- without `--desktop`, the home page is the IDE as before
+
+Windows: `start.bat --desktop`.
+
+## Network access (LAN / public)
+
+Controlled by `network.mode` in `config/rustcode.json` and validated by Rust at startup:
+
+| mode | Allowed `rust.host` | Behaviour |
 | --- | --- | --- |
-| `loopback`（最安全，原行为） | `127.0.0.1` / `::1` | 只有本机能访问 |
-| `lan`（默认） | `0.0.0.0` / `::` / 任一网卡 IP | 同一局域网的其它设备可用该机器 IP 访问 |
-| `any` | 同上 | 与 `lan` 同义，语义上表示"可能被公网暴露" |
+| `loopback` (safest, original behaviour) | `127.0.0.1` / `::1` | local machine only |
+| `lan` (default) | `0.0.0.0` / `::` / any interface IP | other devices on the same LAN can reach it via this machine's IP |
+| `any` | same as above | same as `lan`, semantically "may be exposed to the public internet" |
 
 ```jsonc
 {
@@ -154,153 +191,145 @@ Windows 下 `start.bat --desktop` 同理。
 }
 ```
 
-要点：
+Key points:
 
-1. **Go 的 `/pty` 永远只监听回环**，绝不对外；外部流量只进 Rust，由 Rust 转发，PTY 不直接暴露。
-2. 非 `loopback` 模式下 Rust **强制要求** `security.token=true`，否则拒绝启动（避免裸奔的远程 shell）。
-3. 令牌仍是唯一凭证：内网里任何人拿到带 `?token=` 的 URL 就能拿到 shell，等价于把本机 shell 交给对方。**不要把该 URL 发到公开场合**。
-4. 当前没有 TLS。走公网时明文 WebSocket 可被同链路嗅探（含令牌），公网使用请自行置于反代（Caddy/Nginx）+ HTTPS/`wss` 之后，或改用 SSH 隧道。
-5. Go 侧启动时会把 Rust 打印的每个地址原样转发到 `logs/go.log`，便于复制给同网络的其它设备。
+1. **Go's `/pty` only ever listens on loopback.** External traffic reaches Rust only; Rust forwards it, so the PTY is never exposed directly.
+2. In any non-`loopback` mode, Rust **requires** `security.token=true` and refuses to start otherwise — no bare remote shell.
+3. The token is the only credential: anyone on the LAN with the `?token=` URL gets a shell, equivalent to handing over a local shell. **Never post that URL publicly.**
+4. There is no TLS. Plain WebSocket traffic on the public internet can be sniffed (including the token). Put it behind a reverse proxy (Caddy/Nginx) with HTTPS/`wss`, or use an SSH tunnel.
+5. On startup Go forwards every URL printed by Rust into `logs/go.log` so it is easy to copy to another device on the network.
 
-## 令牌与免登录
+## Tokens and login-free mode
 
-默认 `security.token = true`：每次启动随机生成 32 位十六进制令牌，必须带 `?token=` 或
-先访问过带 token 的地址（服务端会种 `rustcode_token` HttpOnly Cookie）才能打开页面，否则 403。
+Default `security.token = true`: a 32-hex-character token is generated on every start. You must either open a `?token=` URL first, or rely on the `rustcode_token` HttpOnly cookie that the server sets after a successful token visit; otherwise the response is 403.
 
-`network.mode` 是 `lan` / `any` 时，令牌是强制项——这是防止"把 IDE 连同 shell 一起挂到内网上"的兜底。
-要改，有三个正当做法：
+With `network.mode` set to `lan` or `any`, the token is mandatory — this is the guard against exposing the IDE *and a shell* to the network. There are three legitimate ways to change it:
 
-| 需求 | 配置 | 效果 |
+| Goal | Configuration | Effect |
 | --- | --- | --- |
-| 完全不要令牌，只本机用 | `"network": {"mode": "loopback"}` + `"security": {"token": false}` | 只有 127.0.0.1 能连，无鉴权 |
-| 地址要能长期收藏 | `"security": {"token": true, "fixed_token": "你的口令"}` | 令牌固定，重启不变；内网仍可访问 |
-| 内网彻底不要令牌 | `"security": {"token": false, "allow_insecure_lan": true}` | 同网段任何人可直接打开（启动会打警告） |
+| No token, local only | `"network": {"mode": "loopback"}` + `"security": {"token": false}` | only 127.0.0.1 can connect, no auth |
+| Bookmarkable URL | `"security": {"token": true, "fixed_token": "your-secret"}` | token stays fixed across restarts; LAN still works |
+| Tokenless LAN | `"security": {"token": false, "allow_insecure_lan": true}` | anyone on the same network can open it (warning is logged at startup) |
 
-第三种必须显式写 `allow_insecure_lan: true`，否则拒绝启动并提示缺哪一项——
-不是报个错让你猜，而是直接告诉你该加什么。
+The third option requires writing `allow_insecure_lan: true` explicitly; otherwise the server refuses to start and tells you which setting is missing.
 
-## 本机验收
+## Local verification
 
 ```bash
-# 1) 协议级：pty.create / input / resize / close
+# 1) protocol level: pty.create / input / resize / close
 ./dist/rustcode-verify pty <token>
 
-# 2) 浏览器级：需要先启动带调试端口的 Chromium
+# 2) browser level: start Chromium with a debugging port first
 chromium --headless=new --no-sandbox --disable-gpu \
          --remote-debugging-port=9222 --user-data-dir=/tmp/chr-profile about:blank &
 ./dist/rustcode-verify browser "http://127.0.0.1:8765/?token=<token>" 9222
 ```
 
-`rustcode-verify browser` 会：等 workbench 加载 → 按 `Ctrl+`` → 等待 `.xterm` → 输入 `echo hello` → 断言屏幕出现 `hello`。
+`rustcode-verify browser` waits for the workbench to load, presses `Ctrl+`` to open the panel, waits for `.xterm`, types `echo hello`, and asserts that `hello` appears on screen.
 
-## 品牌图标
+## Brand icons
 
-`vscweb/` 里 Code-OSS 的社区图标已就地替换为本项目商标（同名覆盖，引用路径不变）：
+The Code-OSS community icons under `vscweb/` are replaced in place by this project's logo (same filenames, same references):
 
-| 文件 | 用途 |
+| File | Purpose |
 | --- | --- |
-| `vscweb/favicon.ico` | 浏览器标签页图标，多尺寸 16/32/48/64/128/256 |
-| `vscweb/code-192.png` | PWA 192×192，同时被 `index.html` 用作 `apple-touch-icon` |
+| `vscweb/favicon.ico` | browser tab icon, sizes 16/32/48/64/128/256 |
+| `vscweb/code-192.png` | PWA 192×192, also used as `apple-touch-icon` in `index.html` |
 | `vscweb/code-512.png` | PWA 512×512 |
-| `vscweb/rustcode/brand/logo-master.png` | 主图 938×938，已裁掉黑边与"AI生成"角标、右下角水印 |
+| `vscweb/rustcode/brand/logo-master.png` | 938×938 master image |
 
-`manifest.json` 的 `name` / `short_name` 已改为 `RustCode-Server` / `RustCode`。
-换标时只需替换 `vscweb/rustcode/brand/logo-master.png` 后重新生成三个尺寸：
+`manifest.json` uses `RustCode-Server` / `RustCode` for `name` / `short_name`. To change the logo, replace `vscweb/rustcode/brand/logo-master.png` and regenerate:
 
 ```bash
 ./dist/rustcode-icons
 ```
 
-## 在 Android / Termux 上运行
+## Android / Termux
 
-`build/build-arm64.sh` 产出的 5 个二进制是**完全静态**的：
+All five binaries produced by the matrix build for `linux-arm64` are **fully static**:
 
-- `rustcode-server`：`aarch64-unknown-linux-musl`，musl libc 静态链接；
-- `rustcode-go` 等 Go 程序：`CGO_ENABLED=0`，不链接 libc。
+- `rustcode-server`: `aarch64-unknown-linux-musl`, statically linked against musl libc;
+- `rustcode-go` and the helper tools: `CGO_ENABLED=0`, not linked against libc.
 
-核验方式（应看不到 `NEEDED` 也没有 `INTERP`）：
+Verify (there should be no `NEEDED` entries and no interpreter):
 
 ```bash
-readelf -d dist-arm64/rustcode-server | grep NEEDED   # 无输出
-readelf -l dist-arm64/rustcode-server | grep interpreter  # 无输出
+readelf -d dist-linux-arm64/rustcode-server | grep NEEDED        # no output
+readelf -l dist-linux-arm64/rustcode-server | grep interpreter   # no output
 ```
 
-### 放置位置（重要）
+### Where to put it (important)
 
-Android 的 `/sdcard` 是 `noexec` 且有 SELinux 限制，二进制放在那里**一定**跑不起来。放在：
+Android's `/sdcard` is mounted `noexec` with SELinux restrictions, so binaries placed there **will not run**. Put them under:
 
-- Termux 家目录：`/data/data/com.termux/files/home/RustCode-Server`
-- 或 adb shell：`/data/local/tmp/RustCode-Server`
+- Termux home: `/data/data/com.termux/files/home/RustCode-Server`
+- or via adb shell: `/data/local/tmp/RustCode-Server`
 
 ```bash
 chmod +x rustcode-go rustcode-server rustcode-patch rustcode-icons rustcode-verify start.sh
-./rustcode-patch      # 首次：给 vscweb 打 pty 桥接补丁
-./start.sh            # 启动，打印 http://127.0.0.1:8765/?token=...
+./start.sh
 ```
 
-Android 上监听 8765（>1024）不需要 root；想在手机浏览器里打开就用 `127.0.0.1`，想让同一 Wi-Fi 的电脑访问就用打印出来的局域网地址。
+Listening on 8765 (>1024) needs no root on Android. Use `127.0.0.1` to open it on the phone browser, or the printed LAN URL to reach it from a computer on the same Wi-Fi.
 
-### shell 兜底
+### Shell fallback
 
-Android 没有 `/bin/bash`。`src-go/session.go` 的 `resolveShell()` 会按顺序找一个真实存在且可执行的 shell：
+Android has no `/bin/bash`. `resolveShell()` in `src-go/session.go` tries, in order:
 
-1. 前端请求指定的 shell；
-2. `terminal.linux_shell`；
-3. `$SHELL`；
-4. `terminal.shell_candidates` 列表；
-5. `$PREFIX/bin/bash`、`$PREFIX/bin/sh`（Termux 前缀可能被改）；
-6. `/data/data/com.termux/files/usr/bin/bash`、`.../sh`；
-7. `/system/bin/sh`、`/bin/bash`、`/usr/bin/bash`、`/bin/sh`、`/usr/bin/sh`。
+1. the shell requested by the front end;
+2. `terminal.linux_shell`;
+3. `$SHELL`;
+4. the `terminal.shell_candidates` list;
+5. `$PREFIX/bin/bash`, `$PREFIX/bin/sh` (Termux prefix can be relocated);
+6. `/data/data/com.termux/files/usr/bin/bash`, `.../sh`;
+7. `/system/bin/sh`, `/bin/bash`, `/usr/bin/bash`, `/bin/sh`, `/usr/bin/sh`.
 
-全部不存在时报错会列出所有尝试过的路径，不会静默失败。
+When none exists, the error lists every attempted path instead of failing silently.
 
-### 已知的 Android 限制
+### Known Android limitations
 
-1. **PTY 依赖 `/dev/ptmx` 与 `/dev/pts/N`**。绝大多数 ROM 允许普通应用使用；个别 ROM 的 SELinux 策略会拒绝，此时启动终端会明确报 `打开 /dev/ptmx 失败: permission denied`，只能刷允许的 ROM 或用 root。
-2. **未在真机验证**：构建机是 x86_64，只验证了编译成功、`file`/`readelf` 显示完全静态。真机结论以你实测为准。
-3. Android 10+ 的后台限制可能杀掉 Go 进程，长时间运行建议配合 Termux 的 `termux-wake-lock`。
+1. **PTY needs `/dev/ptmx` and `/dev/pts/N`.** Most ROMs allow regular apps to use them; a few SELinux policies deny it, and starting a terminal then reports `failed to open /dev/ptmx: ...`, which can only be fixed by a permissive ROM or root.
+2. **Not verified on a physical device.** The build machine is x86_64; only compilation and `file`/`readelf` output (fully static) were verified.
+3. Android 10+ background limits may kill the Go process; for long sessions use Termux's `termux-wake-lock`.
 
-## Windows 版
+## Windows
 
-`./build/build-windows.sh` 产出 `RustCode-Server-Windows-x64.zip`，解压后：
+`./build/build-matrix.sh windows amd64` (or the legacy `./build/build-windows.sh`) produces a package that extracts to:
 
 ```
-bin\rustcode-server.exe   Rust 静态服务 + /ws/pty 转发
-bin\rustcode-go.exe       Go 会话服务，Windows 下用 ConPTY
-bin\rustcode-patch.exe    给 vscweb 打补丁
-config\rustcode.json      已把 backend.binary 指向 bin\rustcode-server.exe
-start.bat                  双击启动
+bin\rustcode-server.exe   Rust static server + /ws/pty forwarding
+bin\rustcode-go.exe       Go session service; uses ConPTY on Windows
+bin\rustcode-patch.exe    patches vscweb (idempotent)
+bin\rustcode-icons.exe    generates brand icons
+bin\rustcode-verify.exe   verification tool
+config\rustcode.json      backend.binary points to bin\rustcode-server.exe
+start.bat                 double-click to start (supports --desktop)
 ```
 
-终端实现换成 ConPTY（`CreatePseudoConsole` + `ResizePseudoConsole`），因为 Windows 没有 `/dev/ptmx`：
+The terminal implementation uses ConPTY (`CreatePseudoConsole` + `ResizePseudoConsole`) because Windows has no `/dev/ptmx`:
 
-- `src-go/pty_windows.go`：ConPTY 创建/读写/改尺寸/关闭，`CreateProcess` 用
-  `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 把伪终端交给子进程；
-- 子进程放进 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object，会话关闭时整棵树一起结束；
-- `src-go/proc_unix.go`（`!windows`）与 `pty_windows.go` 各自实现 `process` 接口，`session.go` 不再直接碰 `syscall`；
-- 令牌熵源：Unix 读 `/dev/urandom`，Windows 调 `advapi32!SystemFunction036`（RtlGenRandom）。
+- `src-go/pty_windows.go`: ConPTY create/read/write/resize/close; `CreateProcess` passes the pseudo console via `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`;
+- the child process is placed in a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so the whole tree ends when the session closes;
+- `src-go/proc_unix.go` (`!windows`) and `pty_windows.go` each implement the `process` interface; `session.go` no longer calls `syscall` directly;
+- token entropy: Unix reads `/dev/urandom`; Windows calls `advapi32!SystemFunction036` (RtlGenRandom).
 
-Windows 相关已知限制见 `build/windows/README-Windows.md`：本机是 Linux，ConPTY 部分只做到了交叉编译通过 + PE32+ 结构正确，**没有在 Windows 真机跑过**。
+See `build/windows/README-Windows.md` for Windows notes: the Windows binaries are cross-compiled on Linux and **have not been run on a real Windows machine**.
 
-## 当前阶段范围
+## Scoped features
 
-已完成：PTY 服务、静态服务、`/ws/pty` 转发、原版 Terminal 面板接入、构建/启动/验收脚本、默认配置。
+Implemented: PTY service, static server, `/ws/pty` forwarding, stock Terminal panel integration, built-in file manager and server-side file API, built-in Git/SVN backend, in-editor run and preview, themes, in-place interface language switching, desktop mode, build/start/verify scripts, default configuration, seven-platform packaging.
 
-未做（按计划留到后续阶段）：扩展宿主、扩展市场本地化、LSP 管理、自动更新、云端同步、移动端适配、公网部署、性能优化。
+Not implemented (planned for later): extension host, extension marketplace localization, LSP management, auto-update, cloud sync, public deployment tooling, deeper performance tuning.
 
-## 已知问题
+## Known issues
 
-见本文件末尾"已知问题"一节（与每次交付回复中的清单保持一致）。
-
-## 已知问题
-
-1. **Go 侧 PTY 实现 Linux 与 Windows**：Linux 用 `/dev/ptmx`，Windows 用 ConPTY；macOS 等其它平台由 `src-go/pty_unsupported.go` 显式报错，不做静默降级。
-2. **会话不可接管**。`attachToProcess` / `reviveTerminalProcesses` 目前返回 `undefined`，浏览器刷新后旧终端不会被重新附着（旧 pty 随连接关闭被回收）。
-3. **没有文件系统 provider**。纯 VS Code Web 无法打开本地文件夹，本阶段只保证 Terminal 面板可用。
-4. **Shell Integration 能力有限**。命令装饰、命令导航依赖远端注入脚本，本实现未注入，相关 UI 可能不显示。
-5. **无流控**。终端输出直接转发，依赖 TCP 背压；超大输出（如 `yes`）可能让页面变慢。
-6. **对外访问无 TLS、无账号体系**。`network.mode=lan/any` 只靠单个共享令牌鉴权，没有用户名/密码、没有按人撤销、没有登录失败限速；明文 `ws://` 在公网可被嗅探。公网暴露必须自行加 HTTPS 反代或 SSH 隧道。
-7. **内网地址探测取的是出口网卡地址**（UDP connect 到 1.1.1.1 取 `local_addr`），多网卡或没有外网时可能打印 `169.254.x.x`，需自行换成真实的局域网 IP。
-8. **构建依赖系统 Go/Rust**。尚未把工具链放进 `lib/toolchain/`，`lib/README.md` 已写明版本与放置路径。
-9. **关闭终端的退出码是 129**（SIGHUP），这是关闭主设备后的正常现象，不是错误。
-10. **Windows 版未真机验证**。能交叉编出 PE32+ 可执行文件，ConPTY 逻辑只经过编译检查；也没有做多终端并发压力测试。
+1. **Go PTY implementations exist for Linux and Windows only**: Linux uses `/dev/ptmx`, Windows uses ConPTY; other platforms report an explicit error from `src-go/pty_unsupported.go` instead of silently degrading.
+2. **Sessions cannot be reattached.** `attachToProcess` / `reviveTerminalProcesses` return `undefined`, so terminals are not reattached after a browser refresh (old ptys are reclaimed when the connection closes).
+3. **Shell integration is limited.** Command decorations and navigation rely on remote-injected scripts, which this implementation does not inject; related UI may not appear.
+4. **No flow control.** Terminal output is forwarded directly and relies on TCP backpressure; very large output (such as `yes`) can slow the page.
+5. **No TLS and no account system for external access.** `network.mode=lan/any` relies on a single shared token; there are no usernames/passwords, per-user revocation or login rate limiting, and plain `ws://` can be sniffed on the public internet. Public exposure needs your own HTTPS reverse proxy or SSH tunnel.
+6. **LAN address detection uses the outbound interface address** (UDP connect to 1.1.1.1 to read `local_addr`); with multiple interfaces or no internet it may print `169.254.x.x` — replace it with the real LAN IP.
+7. **Build depends on system Go/Rust.** Toolchains are not bundled under `lib/toolchain/` yet; `lib/README.md` documents the versions and expected paths.
+8. **Closing a terminal reports exit code 129** (SIGHUP), which is normal when the master device is closed, not an error.
+9. **Windows binaries are not verified on real hardware.** PE32+ executables cross-compile, but ConPTY logic is only compile-checked, and no multi-terminal stress test has been done.
+10. **Windows ARM64/386 packages are new in v2.3** and have only been verified by the release build (successful archive creation); they have not been launched on corresponding devices.
