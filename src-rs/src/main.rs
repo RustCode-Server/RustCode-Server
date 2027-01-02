@@ -685,7 +685,7 @@ fn thumb_card(w: u32, h: u32, bg: &str, chrome: &str) -> String {
             "<table width=\"{w}\" height=\"{h}\" bgcolor=\"{bg}\" border=\"0\" cellpadding=\"0\" ",
             "cellspacing=\"0\" role=\"img\">",
             "<tr><td colspan=\"2\" height=\"13\" bgcolor=\"{chrome}\"></td></tr>",
-            "<tr><td colspan=\"2\" height=\"14\"></td></tr>",
+            "<tr><td colspan=\"2\" height=\"14\" height=\"14\"></td></tr>",
             "<tr><td height=\"6\" width=\"48%\" bgcolor=\"#569cd6\"></td><td></td></tr>",
             "<tr><td colspan=\"2\" height=\"8\"></td></tr>",
             "<tr><td height=\"6\" width=\"66%\" bgcolor=\"#3b3b3b\"></td><td></td></tr>",
@@ -721,3 +721,4 @@ fn replace_bytes(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&hay[i..]);
     out
 }
+

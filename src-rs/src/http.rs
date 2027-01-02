@@ -49,7 +49,7 @@ impl Request {
         let raw = self.header("cookie")?;
         for part in raw.split(';') {
             let part = part.trim();
-            if let Some(rest) = part.strip_prefix(&format!("{}={}", name, "")) {
+            if let Some(rest) = part.strip_prefix(&format!("{}=", name)) {
                 return Some(rest.to_string());
             }
         }
