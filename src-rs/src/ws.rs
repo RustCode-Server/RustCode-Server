@@ -45,7 +45,7 @@ fn read_frame(r: &mut impl Read) -> io::Result<(bool, u8, Vec<u8>)> {
             read_exact(r, &mut ext)?;
             let n = u64::from_be_bytes(ext);
             if n > MAX_PAYLOAD as u64 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "帧过大"));
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
             }
             len = n as usize;
         }
@@ -53,7 +53,7 @@ fn read_frame(r: &mut impl Read) -> io::Result<(bool, u8, Vec<u8>)> {
     }
 
     if len > MAX_PAYLOAD {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "帧过大"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
     }
 
     let mut mask_key = [0u8; 4];
@@ -92,20 +92,20 @@ pub fn next_message(r: &mut impl Read) -> io::Result<Msg> {
             }
             OP_CONT => {
                 if first_opcode.is_none() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "孤立的续帧"));
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected continuation frame"));
                 }
                 payload.extend_from_slice(&data);
             }
             other => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("不支持的 opcode {}", other),
+                    format!("unsupported opcode {}", other),
                 ))
             }
         }
 
         if payload.len() > MAX_PAYLOAD {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "消息过大"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "message too large"));
         }
 
         if fin {
