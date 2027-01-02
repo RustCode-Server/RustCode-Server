@@ -11,145 +11,34 @@ permissions:
   issues: write
 
 jobs:
-  build:
+  probe:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        tag: [v0.10]
     env:
-      GOFLAGS: -mod=mod
-      RUSTCODE_MINGW_ROOT: /tmp/winglib
-      RUSTCODE_MINGW_LIB: /tmp/winglib/x64/mingw64/lib
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.tag }}
+          ref: v0.10
           fetch-depth: 1
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.23"
-
-      - name: 工具链
+      - name: 报身份
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq zstd zip
-          rustup target add \
-            x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
-            armv7-unknown-linux-musleabihf i686-unknown-linux-musl \
-            x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm i686-pc-windows-gnullvm
-          rustc -vV | head -3
+          echo "token perms test"
+          gh api repos/${{ github.repository }} --jq '.permissions'
+          gh release view v0.10 --json name,tagName,assets --jq '{name:.name,tag:.tagName,n:(.assets|length),names:[.assets[].name]}'
 
-      - name: Windows 导入库
+      - name: 上传探测
         run: |
-          set -euo pipefail
-          base=https://repo.msys2.org/mingw
-          v=14.0.0.r98.g19f5121a2-1
-          nt() {
-            local url="$1" top="$2" dest="$3" tmp
-            tmp="$(mktemp -d)"
-            curl -fsSL -o "$tmp/p.tar.zst" "$url"
-            tar --zstd -xf "$tmp/p.tar.zst" -C "$tmp" "$top/lib"
-            mkdir -p "$dest"
-            cp -a "$tmp/$top/lib/." "$dest/"
-            rm -rf "$tmp"
-          }
-          nt "$base/mingw64/mingw-w64-x86_64-crt-$v-any.pkg.tar.zst" mingw64 /tmp/winglib/x64/mingw64/lib
-          nt "$base/mingw32/mingw-w64-i686-crt-$v-any.pkg.tar.zst" mingw32 /tmp/winglib/x86/mingw32/lib
-          nt "$base/clangarm64/mingw-w64-clang-aarch64-crt-$v-any.pkg.tar.zst" clangarm64 /tmp/winglib/arm64/clangarm64/lib
-          ls -l /tmp/winglib/x64/mingw64/lib/libkernel32.a
+          echo "probe $(date -u)" > probe.txt
+          gh release upload v0.10 probe.txt --clobber && echo UPLOAD_OK || echo UPLOAD_FAIL
+          gh release view v0.10 --json assets --jq '[.assets[].name]'
 
-      - name: 链接桩补丁
+      - name: 写分支探测
         run: |
-          set -euo pipefail
-          f=tools/unwind-stub/src/lib.rs
-          if ! grep -q '_gnu_exception_handler' "$f"; then
-            cat >> "$f" <<'PATCH'
-
-#[no_mangle]
-pub extern "C" fn _gnu_exception_handler(_e: *mut u8) -> i32 { 0 }
-
-#[no_mangle]
-pub static mut __mingw_oldexcpt_handler: *mut u8 = core::ptr::null_mut();
-PATCH
-          fi
-
-      - name: 构建
-        run: |
-          set -uo pipefail
-          chmod +x build/*.sh 2>/dev/null || true
-          for s in build-arm64 build-windows package; do
-            [ -f "build/$s.sh" ] || { echo "skip $s"; continue; }
-            echo "=== $s ==="
-            if bash "build/$s.sh" > "/tmp/$s.log" 2>&1; then
-              tail -4 "/tmp/$s.log"
-            else
-              tail -60 "/tmp/$s.log"
-              gh issue create --title "build fail ${{ matrix.tag }} $s" --body "$(tail -c 7000 "/tmp/$s.log")" || true
-              exit 1
-            fi
-          done
-
-      - name: 源码包
-        run: |
-          set -uo pipefail
-          T="$(mktemp -d)"
-          S="$T/RustCode-Server-src"
-          mkdir -p "$S"
-          cp README.md SOURCE-README.md "$S/" 2>/dev/null || true
-          cp -r src-go src-rs build config lib tools "$S/" 2>/dev/null || true
-          rm -rf "$S/src-rs/target" "$S/build/.cache" 2>/dev/null || true
-          find "$S" -type d -name target -prune -exec rm -rf {} + 2>/dev/null || true
-          mkdir -p "$S/vscweb"
-          cp -r vscweb/rustcode "$S/vscweb/" 2>/dev/null || true
-          rm -f RustCode-Server-src.zip
-          ( cd "$T" && zip -qr "$GITHUB_WORKSPACE/RustCode-Server-src.zip" RustCode-Server-src )
-
-      - name: 发布
-        run: |
-          set -uo pipefail
-          TAG=${{ matrix.tag }}
-          curl -fsSL -o /tmp/notes.tgz https://aka.doubaocdn.com/s/0KtU6hZf83 || true
-          tar xzf /tmp/notes.tgz -C /tmp 2>/dev/null || true
-          NOTES="/tmp/release-notes/$TAG.md"
-          if [ ! -s "$NOTES" ]; then
-            printf '## %s\n\n重建发布资产。\n' "$TAG" > /tmp/nf.md
-            NOTES=/tmp/nf.md
-          fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES" || echo "edit 失败"
-          else
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$NOTES" || echo "create 失败"
-          fi
-          shopt -s nullglob
-          files=(RustCode-Server-*.zip)
-          echo "待上传 ${#files[@]} 个：${files[*]}"
-          if [ ${#files[@]} -gt 0 ]; then gh release upload "$TAG" "${files[@]}" --clobber || echo "upload 失败"; fi
-
-      - name: 诊断（写入 diag 分支）
-        if: always()
-        run: |
-          {
-            echo "=== 产物 ==="
-            ls -lh RustCode-Server-*.zip 2>&1 | head -10
-            echo "=== dist-arm64 ==="
-            ls dist-arm64 2>&1 | head -8
-            echo "=== dist-windows ==="
-            ls dist-windows 2>&1 | head -8
-            echo "=== package 日志 ==="
-            tail -30 /tmp/package.log 2>&1
-            echo "=== build-windows 日志 ==="
-            tail -20 /tmp/build-windows.log 2>&1
-            echo "=== release 资产 ==="
-            gh release view v0.10 --json assets --jq '.assets[].name' 2>&1 | head -20
-          } > "$GITHUB_WORKSPACE/diag.log" 2>&1
-          head -40 "$GITHUB_WORKSPACE/diag.log"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "branch probe ok" > probe.txt
           git checkout -B diag-v010
-          git add -f diag.log
-          git commit -m "diag v0.10" || true
-          git push -f origin HEAD:diag 2>&1 | tail -3
+          git add -f probe.txt
+          git commit -m "probe" || true
+          git push -f origin HEAD:diag && echo PUSH_OK || echo PUSH_FAIL
