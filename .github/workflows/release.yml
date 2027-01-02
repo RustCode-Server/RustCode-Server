@@ -15,9 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
-        tag: [v0.11, v0.10]
+        tag: [v0.10]
     env:
       GOFLAGS: -mod=mod
       RUSTCODE_CARGO_OFFLINE: ""
@@ -77,64 +77,77 @@ pub extern "C" fn _gnu_exception_handler(_e: *mut u8) -> i32 { 0 }
 pub static mut __mingw_oldexcpt_handler: *mut u8 = core::ptr::null_mut();
 PATCH
             echo "已追加链接桩"
-          else
-            echo "已有链接桩"
           fi
-          tail -8 "$f"
 
-      - name: 构建早期版本（arm64 + Windows）
+      - name: 构建（arm64 + Windows + package）
         run: |
           set -uo pipefail
           chmod +x build/*.sh 2>/dev/null || true
-          TAG="${{ matrix.tag }}"
           for s in build-arm64 build-windows package; do
-            [ -f "build/$s.sh" ] || continue
+            [ -f "build/$s.sh" ] || { echo "skip $s"; continue; }
             echo "=== $s ==="
             if bash "build/$s.sh" > "/tmp/$s.log" 2>&1; then
-              tail -3 "/tmp/$s.log"
+              tail -4 "/tmp/$s.log"
             else
               tail -60 "/tmp/$s.log"
-              gh issue create --title "build fail $TAG $s" --body "$(tail -c 7000 "/tmp/$s.log")" || true
+              gh issue create --title "build fail ${{ matrix.tag }} $s" --body "$(tail -c 7000 "/tmp/$s.log")" || true
               exit 1
             fi
           done
-          echo "=== 产物 ==="
-          ls -lh RustCode-Server-*.zip 2>/dev/null || true
+          ls -lh RustCode-Server-*.zip dist-arm64 dist-windows 2>/dev/null || true
 
       - name: 源码包
         run: |
           set -uo pipefail
-          T="$(mktemp -d)"
-          S="$T/RustCode-Server-src"
-          mkdir -p "$S"
-          cp README.md "$S/" 2>/dev/null || true
-          cp SOURCE-README.md "$S/" 2>/dev/null || true
-          cp -r src-go "$S/" 2>/dev/null || true
-          cp -r src-rs "$S/" 2>/dev/null || true
-          cp -r build config lib tools "$S/" 2>/dev/null || true
-          rm -rf "$S/src-rs/target" "$S/build/.cache"
-          find "$S" -type d -name target -prune -exec rm -rf {} + 2>/dev/null || true
-          mkdir -p "$S/vscweb"
-          cp -r vscweb/rustcode "$S/vscweb/" 2>/dev/null || true
-          rm -f RustCode-Server-src.zip
-          ( cd "$T" && zip -qr "$GITHUB_WORKSPACE/RustCode-Server-src.zip" RustCode-Server-src )
-          ls -lh RustCode-Server-src.zip
+          {
+            T="$(mktemp -d)"
+            S="$T/RustCode-Server-src"
+            mkdir -p "$S"
+            cp README.md "$S/" 2>/dev/null || true
+            cp SOURCE-README.md "$S/" 2>/dev/null || true
+            cp -r src-go "$S/" 2>/dev/null || true
+            cp -r src-rs "$S/" 2>/dev/null || true
+            cp -r build config lib tools "$S/" 2>/dev/null || true
+            rm -rf "$S/src-rs/target" "$S/build/.cache"
+            find "$S" -type d -name target -prune -exec rm -rf {} + 2>/dev/null || true
+            mkdir -p "$S/vscweb"
+            cp -r vscweb/rustcode "$S/vscweb/" 2>/dev/null || true
+            rm -f RustCode-Server-src.zip
+            ( cd "$T" && zip -qr "$GITHUB_WORKSPACE/RustCode-Server-src.zip" RustCode-Server-src )
+            ls -lh RustCode-Server-src.zip
+          } > /tmp/src.log 2>&1 || {
+            tail -40 /tmp/src.log
+            gh issue create --title "publish fail ${{ matrix.tag }} src" --body "$(tail -c 7000 /tmp/src.log)" || true
+            exit 1
+          }
+          tail -3 /tmp/src.log
 
       - name: 发布
         run: |
           set -uo pipefail
-          curl -fsSL -o /tmp/notes.tgz https://aka.doubaocdn.com/s/0KtU6hZf83
-          tar xzf /tmp/notes.tgz -C /tmp
-          NOTES="/tmp/release-notes/${{ matrix.tag }}.md"
-          if [ ! -s "$NOTES" ]; then
-            printf '## %s\n\n重建发布资产。\n' "${{ matrix.tag }}" > /tmp/nf.md
-            NOTES=/tmp/nf.md
-          fi
-          gh release create ${{ matrix.tag }} --target ${{ github.sha }} --title "${{ matrix.tag }}" --notes-file "$NOTES" \
-            || gh release edit ${{ matrix.tag }} --notes-file "$NOTES"
-          shopt -s nullglob
-          files=(RustCode-Server-*.zip)
-          echo "待上传：${#files[@]}"
-          printf '%s\n' "${files[@]}"
-          [ ${#files[@]} -eq 0 ] || gh release upload ${{ matrix.tag }} "${files[@]}" --clobber
-          gh release view ${{ matrix.tag }} --json assets --jq '.assets[].name'
+          TAG=${{ matrix.tag }}
+          {
+            curl -fsSL -o /tmp/notes.tgz https://aka.doubaocdn.com/s/0KtU6hZf83
+            tar xzf /tmp/notes.tgz -C /tmp
+            NOTES="/tmp/release-notes/$TAG.md"
+            if [ ! -s "$NOTES" ]; then
+              printf '## %s\n\n重建发布资产。\n' "$TAG" > /tmp/nf.md
+              NOTES=/tmp/nf.md
+            fi
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --title "$TAG" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$NOTES"
+            fi
+            shopt -s nullglob
+            files=(RustCode-Server-*.zip)
+            echo "待上传 ${#files[@]} 个"
+            printf '%s\n' "${files[@]}"
+            if [ ${#files[@]} -gt 0 ]; then gh release upload "$TAG" "${files[@]}" --clobber; fi
+            gh release view "$TAG" --json assets --jq '.assets[].name'
+          } > /tmp/pub.log 2>&1 || {
+            tail -60 /tmp/pub.log
+            gh issue create --title "publish fail $TAG" --body "$(tail -c 7000 /tmp/pub.log)" || true
+            exit 1
+          }
+          tail -20 /tmp/pub.log
